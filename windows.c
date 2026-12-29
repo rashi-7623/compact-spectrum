@@ -1,0 +1,760 @@
+#define _WIN32_WINNT 0x0A00
+#define COBJMACROS
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <windowsx.h>
+#include <mmdeviceapi.h>
+#include <audioclient.h>
+#include <dwmapi.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+static const GUID enumerator = {0xbcde0395, 0xe52f, 0x467c, {0x8e, 0x3d, 0xc4, 0x57, 0x92, 0x91, 0x69, 0x2e}};
+static const GUID devices = {0xa95664d2, 0x9614, 0x4f35, {0xa7, 0x46, 0xde, 0x8d, 0xb6, 0x36, 0x17, 0xe6}};
+static const GUID clientID = {0x1cb9ad4c, 0xdbfa, 0x4c32, {0xb1, 0x78, 0xc2, 0xf5, 0x68, 0xa7, 0x03, 0xb2}};
+static const GUID captureID = {0xc8adbd64, 0xe71e, 0x48a0, {0xa4, 0xde, 0x18, 0x5c, 0x39, 0x5c, 0xd3, 0x17}};
+static IMMDeviceEnumerator *list;
+static IAudioClient *client;
+static IAudioCaptureClient *capture;
+static LPWSTR endpoint;
+static int channels, bits, fp;
+static double *ring;
+static size_t cursor;
+static ULONGLONG checkAt, lastPacket;
+static HWND window;
+static RECT monitorRect;
+#include "meter_core.h"
+#include "pacing.h"
+#include "motion.h"
+static BOOL systemMotion = TRUE;
+#define uiMotion (animationMode == 0 ? systemMotion : animationMode == 1)
+static void readMotionPreference(void) {
+    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &systemMotion, 0);
+}
+#include <commdlg.h>
+static int restoreLock, hotkeyRegistered, pressed, pin, quit, hover = -1;
+static POINT origin;
+static size_t quietSamples;
+static int silent, wasSilent, repaint = 1, received;
+static HWND panel;
+static int panelMoving;
+static double dpi = 1;
+static WCHAR ini[MAX_PATH];
+static int dirty, saveFailed;
+static ULONGLONG saveAt;
+static HFONT ui, axis, mono, barFont;
+static void openPanel(void);
+static void changed(void) {
+    repaint = 1;
+    dirty = 1;
+    saveAt = GetTickCount64() + 350;
+}
+static WCHAR background[2048];
+// One immutable snapshot per save. The UI never waits for profile I/O except at exit.
+static struct {
+    Settings settings;
+    Display display;
+    Options options;
+    Visual style;
+    int mode, locked, animation;
+    POINT monitor;
+    WCHAR path[2048];
+} pending;
+static HANDLE writer;
+static DWORD WINAPI storeProfile(void *unused) {
+    (void)unused;
+    if (!*ini) return 0;
+#define WRITE(key, field)                                                                                    \
+    WritePrivateProfileStructW(L"Compact", key, &pending.field, sizeof pending.field, ini)
+    BOOL ok = WRITE(L"media1", path);
+    ok &= WRITE(L"display1", display);
+    ok &= WRITE(L"animation1", animation);
+    ok &= WRITE(L"visual1", style);
+    ok &= WRITE(L"options1", options);
+    ok &= WritePrivateProfileStringW(L"Compact", L"desktop", pending.locked ? L"1" : L"0", ini);
+    if (pending.locked) ok &= WRITE(L"monitor", monitor);
+    WCHAR number[12];
+    wsprintfW(number, L"%u", (unsigned)pending.mode);
+    ok &= WritePrivateProfileStringW(L"Compact", L"mode", number, ini);
+    ok &= WRITE(L"settings1", settings);
+#undef WRITE
+    return ok;
+}
+static void finishSave(int wait) {
+    if (!writer || WaitForSingleObject(writer, wait ? INFINITE : 0) != WAIT_OBJECT_0) return;
+    DWORD ok = 0;
+    GetExitCodeThread(writer, &ok);
+    CloseHandle(writer);
+    writer = NULL;
+    saveFailed = !ok;
+    if (!ok) {
+        dirty = 1;
+        saveAt = GetTickCount64() + 2000;
+    }
+    if (panel && IsWindowVisible(panel)) InvalidateRect(panel, NULL, FALSE);
+}
+static void saveSettings(void) {
+    if (!dirty || writer) return;
+    pending.settings = opt;
+    pending.settings.peak = hold;
+    pending.settings.pinned = pin;
+    pending.style = style;
+    pending.options = options;
+    pending.display = display;
+    pending.mode = mode;
+    pending.locked = locked;
+    pending.monitor =
+        (POINT){(monitorRect.left + monitorRect.right) / 2, (monitorRect.top + monitorRect.bottom) / 2};
+    pending.animation = animationMode;
+    memcpy(pending.path, background, sizeof background);
+    dirty = 0;
+    writer = CreateThread(NULL, 0, storeProfile, NULL, 0, NULL);
+    if (!writer) {
+        dirty = saveFailed = !storeProfile(NULL);
+        saveAt = GetTickCount64() + 2000;
+    }
+}
+static void loadSettings(void) {
+    opt = defaults;
+    style = automatic;
+    DWORD len = GetEnvironmentVariableW(L"LOCALAPPDATA", ini, MAX_PATH);
+    if (!len || len > MAX_PATH - 32) {
+        ini[0] = 0;
+        return;
+    }
+    lstrcatW(ini, L"\\CompactSpectrum");
+    CreateDirectoryW(ini, NULL);
+    lstrcatW(ini, L"\\settings.ini");
+    restoreLock = GetPrivateProfileIntW(L"Compact", L"desktop", 0, ini) == 1;
+    mode = GetPrivateProfileIntW(L"Compact", L"mode", 0, ini);
+    if ((unsigned)mode >= MODE_COUNT) mode = 0;
+    Settings v;
+    Options o;
+    if (GetPrivateProfileStructW(L"Compact", L"settings1", &v, sizeof v, ini) && validSettings(v)) opt = v;
+    if (GetPrivateProfileStructW(L"Compact", L"options1", &o, sizeof o, ini) && validOptions(o)) options = o;
+    Visual restored;
+    if (GetPrivateProfileStructW(L"Compact", L"visual1", &restored, sizeof restored, ini) &&
+        visualValid(restored))
+        style = restored;
+    Display saved;
+    if (GetPrivateProfileStructW(L"Compact", L"display1", &saved, sizeof saved, ini) && displayValid(saved))
+        display = saved;
+    else {
+        upgradeVisual();
+        changed();
+    }
+    int motion;
+    if (GetPrivateProfileStructW(L"Compact", L"animation1", &motion, sizeof motion, ini) &&
+        (unsigned)motion <= 2)
+        animationMode = motion;
+    if (migrateLevels()) changed();
+    hold = opt.peak;
+    pin = opt.pinned;
+}
+static void appearance(void) {
+    int dark = !opt.light;
+    DwmSetWindowAttribute(window, 20, &dark, sizeof dark);
+    if (panel) DwmSetWindowAttribute(panel, 20, &dark, sizeof dark);
+    SetLayeredWindowAttributes(window, RGB(1, 2, 3),
+                               (BYTE)round(2.55 * (locked ? style.desktopOpacity : opt.opacity)),
+                               LWA_ALPHA | ((locked || opt.clear) ? LWA_COLORKEY : 0));
+}
+static void fonts(void) {
+    scale = dpi * opt.zoom / 100.;
+    if (ui) {
+        DeleteObject(ui);
+        DeleteObject(axis);
+        DeleteObject(mono);
+        DeleteObject(barFont);
+    }
+    barFont = CreateFontA(-px(26), 0, 0, 0, 500, 0, 0, 0, 0, 0, 0, 4, 0, "Segoe UI");
+    ui = CreateFontA(-px(12), 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 5, 0, "Segoe UI");
+    axis = CreateFontA(-px(11), 0, 0, 0, 300, 0, 0, 0, 0, 0, 0, 5, 0, "Segoe UI");
+    mono = CreateFontA(-px(12), 0, 0, 0, 300, 0, 0, 0, 0, 0, 0, 5, 0, "Consolas");
+}
+static int adjustingSize;
+static void resizeMain(int width, int height) {
+    if (locked) return;
+    RECT a, r;
+    GetWindowRect(window, &r);
+    MONITORINFO mi = {sizeof mi};
+    GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mi);
+    a = mi.rcWork;
+    int w = min(a.right - a.left, max(px(520), round(width * dpi)));
+    int h = min(a.bottom - a.top, max(px(104), round(height * dpi)));
+    adjustingSize++;
+    SetWindowPos(window, NULL, max(a.left, min(r.left, a.right - w)), max(a.top, min(r.top, a.bottom - h)), w,
+                 h, SWP_NOZORDER | SWP_NOACTIVATE);
+    adjustingSize--;
+}
+
+#include "media.h"
+#include "desktop.h"
+
+#include "capture.h"
+
+// Drawing and hit testing share the same bounds at all window sizes and DPI scales.
+enum { QUICK_SETTINGS = 5, QUICK_FOLD };
+static int showHandle, closingDrawer;
+static int action(int x, int y, int w, int h);
+static void foldControls(int open);
+static void advanceDrawer(void);
+static void toggle(int i) {
+    repaint = 1;
+    if (i == 0) DestroyWindow(window);
+    if (i == 1) ShowWindow(window, SW_MINIMIZE);
+    if (i == 2) {
+        pin = !pin;
+        SetWindowPos(window, pin ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+    }
+    if (i == 3) {
+        paused = !paused;
+        wasSilent = 0;
+        if (!paused) resetGraph = 1;
+    }
+    if (i == 4) hold = !hold;
+    if (i == 5) openPanel();
+    if (i == 2 || i == 4) changed();
+}
+// Avoid the nested Win32 caption move loop: audio, analysis and painting
+// continue on the normal frame clock while either window has capture.
+static HWND movingWindow;
+static POINT grabOffset;
+static void beginMove(HWND h, POINT mouse) {
+    RECT bounds;
+    GetWindowRect(h, &bounds);
+    grabOffset = (POINT){mouse.x - bounds.left, mouse.y - bounds.top};
+    SetCapture(h);
+    movingWindow = h;
+}
+static void moveToPointer(HWND h, LPARAM lp) {
+    POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+    if (ClientToScreen(h, &p))
+        SetWindowPos(h, NULL, p.x - grabOffset.x, p.y - grabOffset.y, 0, 0,
+                     SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE);
+}
+static int moveEvent(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_NCLBUTTONDOWN && wp == HTCAPTION && !IsIconic(h)) {
+        beginMove(h, (POINT){GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});
+        return 1;
+    }
+    if (movingWindow != h) return 0;
+    if (msg == WM_MOUSEMOVE) {
+        moveToPointer(h, lp);
+        return 1;
+    }
+    if (msg == WM_LBUTTONUP || msg == WM_CANCELMODE || msg == WM_CAPTURECHANGED) {
+        movingWindow = NULL;
+        if (GetCapture() == h) ReleaseCapture();
+        return msg == WM_LBUTTONUP;
+    }
+    return 0;
+}
+static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    RECT r;
+    GetClientRect(h, &r);
+    if (taskCreated && msg == taskCreated) {
+        trayAdd();
+        return 0;
+    }
+    if (!locked && moveEvent(h, msg, wp, lp)) return 0;
+    switch (msg) {
+    case WM_SETTINGCHANGE:
+        readMotionPreference();
+        break;
+    case WM_APP + 1:
+        if (lp == WM_RBUTTONUP) trayMenu();
+        if (lp == WM_LBUTTONUP) openPanel();
+        return 0;
+    case WM_APP + 2:
+        if (panel && IsWindowVisible(panel)) {
+            SetForegroundWindow(panel);
+        } else
+            openPanel();
+        return 0;
+    case WM_HOTKEY:
+        if (wp == 42) setLock(0);
+        return 0;
+    case WM_SYSCOMMAND:
+        if (locked && (wp & 0xfff0) == SC_MINIMIZE) return 0;
+        break;
+    case WM_DPICHANGED: {
+        dpi = LOWORD(wp) / 96.;
+        fonts();
+        repaint = 1;
+        RECT *target = (RECT *)lp;
+        if (!locked)
+            SetWindowPos(h, NULL, target->left, target->top, target->right - target->left,
+                         target->bottom - target->top, SWP_NOACTIVATE | SWP_NOZORDER);
+        else
+            checkDesktop = 0;
+        return 0;
+    }
+    case WM_DISPLAYCHANGE:
+        checkDesktop = 0;
+        break;
+    case WM_SIZE:
+        if (adjustingSize) {
+            repaint = 1;
+            return 0;
+        }
+        if (!locked && wp != SIZE_MINIMIZED && LOWORD(lp) && HIWORD(lp)) {
+            opt.width = round(LOWORD(lp) / dpi);
+            opt.height = round(max(px(104), HIWORD(lp)) / dpi);
+            if (panel) InvalidateRect(panel, NULL, FALSE);
+            changed();
+        }
+        return 0;
+    case WM_GETMINMAXINFO:
+        ((MINMAXINFO *)lp)->ptMinTrackSize = (POINT){px(520), px(104)};
+        return 0;
+    case WM_NCCALCSIZE:
+        return 0;
+    case WM_NCHITTEST: {
+        if (locked) return HTTRANSPARENT;
+        POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        ScreenToClient(h, &p);
+        int x = p.x, y = p.y, w = r.right, b = r.bottom, e = px(5);
+        if (y < e) return x < e ? HTTOPLEFT : x >= w - e ? HTTOPRIGHT : HTTOP;
+        if (y >= b - e) return x < e ? HTBOTTOMLEFT : x >= w - e ? HTBOTTOMRIGHT : HTBOTTOM;
+        if (x < e) return HTLEFT;
+        if (x >= w - e) return HTRIGHT;
+        return HTCLIENT;
+    }
+    case WM_LBUTTONDOWN: {
+        int item = action(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), r.right, r.bottom);
+        if (item == QUICK_FOLD) {
+            foldControls(!expanded || closingDrawer);
+            return 0;
+        }
+        if (item >= 0) {
+            toggle(item);
+            return 0;
+        }
+        origin = (POINT){GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        pressed = 1;
+        SetCapture(h);
+        return 0;
+    }
+    case WM_MOUSEMOVE: {
+        if (pressed &&
+            (abs(GET_X_LPARAM(lp) - origin.x) > px(4) || abs(GET_Y_LPARAM(lp) - origin.y) > px(4))) {
+            pressed = 0;
+            POINT p = origin;
+            ClientToScreen(h, &p);
+            beginMove(h, p);
+            moveToPointer(h, lp);
+            return 0;
+        }
+        if (!locked && !showHandle) {
+            showHandle = 1;
+            TRACKMOUSEEVENT track = {sizeof track, TME_LEAVE, h, 0};
+            TrackMouseEvent(&track);
+        }
+        repaint = 1;
+        return 0;
+    }
+    case WM_MOUSELEAVE:
+        showHandle = 0;
+        repaint = 1;
+        return 0;
+    case WM_CAPTURECHANGED:
+        pressed = 0;
+        return 0;
+    case WM_LBUTTONUP:
+        if (pressed) {
+            pressed = 0;
+            ReleaseCapture();
+            foldControls(!expanded || closingDrawer);
+        }
+        return 0;
+    case WM_RBUTTONUP:
+        toggle(5);
+        return 0;
+    case WM_PAINT:
+        repaint = 1;
+        ValidateRect(h, NULL);
+        return 0;
+    case WM_KEYDOWN:
+        if (!(lp & (1 << 30))) {
+            if (wp == VK_SPACE) toggle(3);
+            if (wp == 'P') toggle(2);
+            if (wp == 'H') toggle(4);
+            if (wp == 'S') toggle(5);
+            if (wp == 'D') setLock(!locked);
+            if (wp >= '1' && wp < '1' + MODE_COUNT) changeMode(wp - '1');
+            if (wp == VK_TAB) foldControls(!expanded || closingDrawer);
+            if (wp == VK_ESCAPE) foldControls(0);
+        }
+        return 0;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_DESTROY:
+        clearDesktopRegions();
+        Shell_NotifyIconW(NIM_DELETE, &tray);
+        finishSave(1);
+        saveSettings();
+        finishSave(1);
+        quit = 1;
+        return 0;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+static void releaseCanvas(void);
+static void releaseChrome(void);
+static int start(size_t length) {
+    HWND other = FindWindowW(L"CompactFFT", L"Compact | Desktop Spectrum");
+    if (other) {
+        DWORD pid;
+        GetWindowThreadProcessId(other, &pid);
+        AllowSetForegroundWindow(pid);
+        PostMessageW(other, WM_APP + 2, 0, 0);
+        return 0;
+    }
+    if (!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) SetProcessDPIAware();
+    QueryPerformanceFrequency(&frequency);
+    readMotionPreference();
+    frameTimer = CreateWaitableTimerExW(NULL, NULL, 2, TIMER_ALL_ACCESS);
+    dpi = GetDpiForSystem() / 96.0;
+    loadSettings();
+    fonts();
+    if (FAILED(CoInitializeEx(NULL, COINIT_MULTITHREADED))) return 0;
+    static WCHAR saved[2048];
+    if (GetPrivateProfileStructW(L"Compact", L"media1", saved, sizeof saved, ini)) {
+        saved[2047] = 0;
+        if (!loadMedia(saved)) lstrcpynW(background, saved, 2048);
+    }
+    traceFrames = (int)(length / 2);
+    ring = calloc(length, sizeof(double));
+    trace = calloc(length, sizeof(double));
+    if (!ring || !trace) return 0;
+    WNDCLASSW wc = {0};
+    wc.hIcon = LoadIconW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(101));
+    wc.lpfnWndProc = proc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = L"CompactFFT";
+    wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+    RegisterClassW(&wc);
+    RECT a;
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &a, 0);
+    POINT center;
+    if (restoreLock && GetPrivateProfileStructW(L"Compact", L"monitor", &center, sizeof center, ini)) {
+        MONITORINFO mi = {sizeof mi};
+        if (GetMonitorInfoW(MonitorFromPoint(center, MONITOR_DEFAULTTOPRIMARY), &mi)) a = mi.rcWork;
+    }
+    int w = min(round(opt.width * dpi), a.right - a.left), h = min(round(opt.height * dpi), a.bottom - a.top);
+    window = CreateWindowExW(WS_EX_APPWINDOW | WS_EX_LAYERED, wc.lpszClassName, L"Compact | Desktop Spectrum",
+                             WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_SYSMENU,
+                             a.left + (a.right - a.left - w) / 2, min(a.top + px(54), a.bottom - h), w, h,
+                             NULL, NULL, wc.hInstance, NULL);
+    if (!window) return 0;
+    appearance();
+    if (pin) SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    ShowWindow(window, SW_SHOWNOACTIVATE);
+    taskCreated = RegisterWindowMessageW(L"TaskbarCreated");
+    trayAdd();
+    if (restoreLock) setLock(1);
+    return 1;
+}
+int meter_read(double *audio, size_t n) {
+    if (!window && !start(n)) return -1;
+    MSG m;
+    do {
+        if (panelMoving && panel && IsWindowVisible(panel)) InvalidateRect(panel, NULL, FALSE);
+        while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+        if (quit) {
+            disconnect();
+            if (list) IMMDeviceEnumerator_Release(list);
+            if (frameTimer) CloseHandle(frameTimer);
+            releaseCanvas();
+            releaseChrome();
+            free(trace);
+            free(ring);
+            DeleteObject(ui);
+            DeleteObject(axis);
+            DeleteObject(mono);
+            DeleteObject(barFont);
+            disposeMedia(&media);
+            if (gdip) GdiplusShutdown(gdip);
+            if (mfReady) MFShutdown();
+            CoUninitialize();
+            return -1;
+        }
+        finishSave(0);
+        if (dirty && !writer && GetTickCount64() >= saveAt) {
+            saveSettings();
+            if (panel) InvalidateRect(panel, NULL, FALSE);
+        }
+        updateDesktop();
+        pollAudio(n);
+        if (IsIconic(window))
+            Sleep(panelMoving ? 8 : 75);
+        else if (locked && covered)
+            Sleep(panelMoving ? 8 : 30);
+    } while (IsIconic(window) || (locked && covered));
+    QueryPerformanceCounter(&started);
+    selectMeters();
+    advanceDrawer();
+    // Transparent pixels don't receive mouse messages, so also check the
+    // cursor against the client rectangle when color keying is enabled.
+    if (opt.clear && !locked) {
+        POINT p;
+        RECT r;
+        if (GetCursorPos(&p) && ScreenToClient(window, &p) && GetClientRect(window, &r)) {
+            int inside = PtInRect(&r, p);
+            if (showHandle != inside) {
+                showHandle = inside;
+                repaint = 1;
+            }
+        }
+    }
+    // Transform one zero block on silence, then keep the last FFT until audio resumes.
+    if (paused || (silent && wasSilent) || (!silent && !received)) return 0;
+    wasSilent = silent;
+    // Only FFT and instantaneous views need a contiguous sample buffer.
+    int fft = showing(SPECTRUM) || showing(SPECTROGRAM);
+    int waveform = showing(STEREO) || showing(SCOPE);
+    if (fft || waveform) {
+        double *target = fft ? audio : trace;
+        memcpy(target, ring + cursor, (n - cursor) * sizeof(double));
+        memcpy(target + n - cursor, ring, cursor * sizeof(double));
+        if (fft && waveform) memcpy(trace, audio, n * sizeof(double));
+    }
+    if (!fft) repaint = 1;
+    return fft ? rate : 0;
+}
+
+#define GRAPH_BG (opt.light ? BG : RGB(10, 10, 10))
+#define BG (opt.light ? RGB(249, 249, 249) : RGB(18, 18, 18))
+#define GREEN (opt.light ? RGB(0, 114, 79) : RGB(107, 238, 206))
+static HDC dc, canvas;
+static HBITMAP surface;
+static int canvasWidth, canvasHeight;
+static void releaseCanvas(void) {
+    if (canvas) DeleteDC(canvas);
+    if (surface) DeleteObject(surface);
+    canvas = NULL;
+    surface = NULL;
+}
+static void waitFrame(DWORD ms) {
+    MsgWaitForMultipleObjectsEx(0, NULL, ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+}
+static void box(int x, int y, int w, int h, COLORREF col) {
+    RECT r = {x, y, x + w, y + h};
+    SetDCBrushColor(dc, col);
+    FillRect(dc, &r, GetStockObject(DC_BRUSH));
+}
+static void label(int x, int y, HFONT f, COLORREF col, const char *s, int align) {
+    SelectObject(dc, f);
+    SetTextColor(dc, col);
+    SetTextAlign(dc, align | TA_TOP);
+    TextOutA(dc, x, y, s, (int)strlen(s));
+}
+static void stroke(POINT *points, int n, COLORREF c, int thickness) {
+    HPEN pen = CreatePen(PS_SOLID, thickness, c);
+    HGDIOBJ old = SelectObject(dc, pen);
+    Polyline(dc, points, n);
+    SelectObject(dc, old);
+    DeleteObject(pen);
+}
+
+static void pill(int x, int y, int w, int h, COLORREF color) {
+    HGDIOBJ brush = SelectObject(dc, GetStockObject(DC_BRUSH));
+    HGDIOBJ pen = SelectObject(dc, GetStockObject(NULL_PEN));
+    SetDCBrushColor(dc, color);
+    RoundRect(dc, x, y, x + w + 1, y + h + 1, h, h);
+    SelectObject(dc, pen);
+    SelectObject(dc, brush);
+}
+#include "chrome.h"
+static void releaseChrome(void) {
+    releaseLayer(&panelLayer);
+    releaseLayer(&barLayer);
+    releaseLayer(&cornerLayer);
+}
+#include "quick.h"
+
+void meter_draw(const double *db, size_t n, int fresh) {
+    RECT rect;
+    GetClientRect(window, &rect);
+    int w = rect.right, h = rect.bottom;
+    if (w < 100 || h < 70) {
+        Sleep(30);
+        return;
+    }
+    static int moving = 1, prevRate = -1;
+    static ULONGLONG tail;
+    if (fresh || (!silent && !paused && received))
+        tail = GetTickCount64() + (showing(SPECTROGRAM) ? 640 * style.heatSpeed + 120
+                                   : showing(WAVEFORM)  ? 5400
+                                   : opt.meters         ? style.rmsTime + 120
+                                                        : 410);
+    int scrolling = (mode || meterCount > 1 || opt.meters) && !paused && GetTickCount64() < tail;
+    advanceMedia();
+    if (!scrolling && !fresh && !moving && !repaint && prevRate == rate) {
+        waitFrame(paused && !panelMoving ? 60 : 8);
+        return;
+    }
+    prevRate = rate;
+    repaint = 0;
+    moving = 0;
+    HDC screen = GetDC(window);
+    if (!canvas || canvasWidth != w || canvasHeight != h) {
+        releaseCanvas();
+        canvas = CreateCompatibleDC(screen);
+        BITMAPINFO info = {0};
+        info.bmiHeader = (BITMAPINFOHEADER){sizeof(BITMAPINFOHEADER), w, -h, 1, 32, BI_RGB};
+        surface = CreateDIBSection(screen, &info, DIB_RGB_COLORS, (void **)&plot.data, NULL, 0);
+        plot.stride = w;
+        if (!canvas || !surface) {
+            releaseCanvas();
+            ReleaseDC(window, screen);
+            repaint = 1;
+            Sleep(50);
+            return;
+        }
+        SelectObject(canvas, surface);
+        SetBkMode(canvas, TRANSPARENT);
+        canvasWidth = w;
+        canvasHeight = h;
+    }
+    dc = canvas;
+    POINT mouse = {-1, -1};
+    if (expanded || showHandle) {
+        GetCursorPos(&mouse);
+        ScreenToClient(window, &mouse);
+    }
+    hover = action(mouse.x, mouse.y, w, h);
+    int meterWidth = opt.meters ? px(34) : 0;
+    int graphWidth = w - meterWidth;
+    int graph = h;
+    int showInfo = expanded && meterCount == 1 && mode == SPECTRUM && opt.info;
+    int l = locked ? 0 : px(6), r = graphWidth - l;
+    int t = locked ? 0 : px(6);
+    int b = graph - t, width = r - l, height = b - t;
+    char s[128];
+    box(0, 0, w, h, locked ? RGB(1, 2, 3) : GRAPH_BG);
+
+    if (rate && !paused) displayRate = rate;
+    if (!displayRate) displayRate = 48000;
+    double lo = opt.low, hi = opt.high, ratio = hi / lo;
+    if (showInfo) {
+        topDb = -120;
+        for (int k = bin(lo, n); (rate || paused) && k < (int)n && k <= bin(hi, n) && lo < displayRate / 2.;
+             k++) {
+            if (db[k] > topDb) {
+                topDb = db[k];
+                double offset = 0;
+                if (k + 1 < (int)n) {
+                    double d = db[k - 1] - 2 * db[k] + db[k + 1];
+                    if (d < 0) offset = 0.5 * (db[k - 1] - db[k + 1]) / d;
+                }
+                topHz = fmin(hi, fmax(lo, (k + fmin(0.5, fmax(-0.5, offset))) * displayRate / (2 * n)));
+            }
+        }
+    }
+    int active = topDb > -119.99 && topDb >= opt.gate;
+    int inspect = showInfo && mouse.x >= l && mouse.x < r && mouse.y >= t && mouse.y <= b;
+    if (showInfo) {
+        if (inspect) {
+            double f = lo * pow(ratio, (mouse.x - l) / (double)width);
+            if (f >= displayRate / 2. || (!paused && !rate))
+                sprintf(s, "Cursor   %.0f Hz    -- dB", f);
+            else
+                sprintf(s, "Cursor   %.0f Hz    %.1f dB", f, db[bin(f, n)]);
+        } else if (active)
+            sprintf(s, "Peak   %.0f Hz    %.1f dB", topHz, topDb);
+        else
+            strcpy(s, "Peak   -- Hz    -- dB");
+    }
+    if (opt.clear && !locked)
+        box(meterCount > 1 ? 0 : l, t, meterCount > 1 ? w : width, height, RGB(1, 2, 3));
+    paintMedia(dc, l, t, width, height);
+    COLORREF grid = opt.light ? RGB(228, 232, 239) : RGB(29, 29, 29);
+    GdiFlush();
+    frameTime = clockMs();
+    int cols = meterCount == 1 ? 1 : meterCount == 2 && graphWidth < graph * 2 ? 1 : 2;
+    int rows = (meterCount + cols - 1) / cols;
+    for (int idx = 0; idx < meterCount + !!meterWidth; idx++) {
+        int edge = idx == meterCount;
+        int col = idx % cols, row = idx / cols;
+        int x = graphWidth * col / cols,
+            x2 = (idx == meterCount - 1) ? graphWidth : graphWidth * (col + 1) / cols;
+        // Let an adjacent oscilloscope use the stereo plot's empty margins.
+        if (!edge && cols == 2 && meterList[row * 2] == STEREO && row * 2 + 1 < meterCount &&
+            meterList[row * 2 + 1] == SCOPE) {
+            int split = min(graphWidth / 2, (graph - t) / rows * (style.stereoView == 3 ? 1.45 : 1));
+            if (col)
+                x = split;
+            else
+                x2 = split;
+        }
+        int y = t + (graph - t) * row / rows;
+        int y2 = t + (graph - t) * (row + 1) / rows;
+        int ax = l, ay = t, aw = width, ah = height;
+        if (edge) {
+            x = graphWidth;
+            x2 = w;
+            y = 0;
+            y2 = h;
+            ax = x + px(2);
+            aw = meterWidth - px(4);
+            ay = locked ? px(6) : px(46);
+            ah = h - ay - px(5);
+        } else if (meterCount > 1) {
+            ax = x + px(5);
+            ay = y + px(4);
+            aw = x2 - ax - px(5);
+            ah = y2 - ay - px(4);
+        }
+        if (aw < 8 || ah < 8) continue;
+        plot.left = x;
+        plot.top = y == t ? 0 : y;
+        plot.right = x2;
+        plot.bottom = y2;
+        plot.captions = 0;
+        if (!edge && col) plotBox(x, y, 1, y2 - y, grid);
+        if (!edge && row) plotBox(x, y, x2 - x, 1, grid);
+        if (edge)
+            otherView(LEVELS, ax, ay, aw, ah, db, n, grid);
+        else if (meterList[idx] == SPECTRUM)
+            moving |= drawSpectrum(ax, ay, aw, ah, db, n, grid);
+        else
+            otherView(meterList[idx], ax, ay, aw, ah, db, n, grid);
+        if (plot.captions) {
+            int state = SaveDC(dc);
+            IntersectClipRect(dc, x, plot.top, x2, y2);
+            for (int j = 0; j < plot.captions; j++) {
+                Caption *a = &plot.labels[j];
+                label(a->x, a->y, a->small ? axis : mono, a->color, a->text,
+                      a->align == CENTER_TEXT ? TA_CENTER
+                      : a->align == END_TEXT  ? TA_RIGHT
+                                              : TA_LEFT);
+            }
+            RestoreDC(dc, state);
+            GdiFlush();
+        }
+    }
+    resetGraph = 0;
+    if (inspect) box(mouse.x, t, 1, height, WHITE);
+    if (showInfo) {
+        pill(px(9), px(9), px(226), px(24), BG);
+        centeredText(px(20), px(21), mono, inspect ? WHITE : active ? GREEN : DIM, s, TA_LEFT);
+    }
+    drawDrawer(w, h);
+    RECT visible;
+    if (GetClipBox(screen, &visible) != NULLREGION)
+        BitBlt(screen, visible.left, visible.top, visible.right - visible.left, visible.bottom - visible.top,
+               dc, visible.left, visible.top, SRCCOPY);
+    SelectObject(dc, GetStockObject(SYSTEM_FONT));
+    ReleaseDC(window, screen);
+    if (paused && !panelMoving && !repaint && !closingDrawer && openness >= expanded)
+        waitFrame(60);
+    else
+        pace();
+}
+#include "settings.h"

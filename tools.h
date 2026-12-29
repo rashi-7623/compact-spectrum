@@ -1,0 +1,111 @@
+// Per-user sign-in is independent of visual presets. No shortcut until explicit confirmation.
+#include <shlobj.h>
+static WCHAR startupPath[MAX_PATH];
+static BOOL startsAtLogin;
+static void checkStartup(void) {
+    WCHAR dir[MAX_PATH];
+    if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_STARTUP, NULL, 0, dir)) &&
+        lstrlenW(dir) < MAX_PATH - 26) {
+        lstrcpyW(startupPath, dir);
+        lstrcatW(startupPath, L"\\Compact Spectrum.lnk");
+        startsAtLogin = GetFileAttributesW(startupPath) != INVALID_FILE_ATTRIBUTES;
+    }
+}
+static BOOL addShortcut(void) {
+    IShellLinkW *link = NULL;
+    IPersistFile *file = NULL;
+    WCHAR path[MAX_PATH];
+    DWORD size = GetModuleFileNameW(NULL, path, MAX_PATH);
+    if (!size || size >= MAX_PATH) return FALSE;
+    HRESULT hr =
+        CoCreateInstance(&CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER, &IID_IShellLinkW, (void **)&link);
+    if (SUCCEEDED(hr)) {
+        hr = IShellLinkW_SetPath(link, path);
+        if (SUCCEEDED(hr)) hr = IShellLinkW_QueryInterface(link, &IID_IPersistFile, (void **)&file);
+        if (SUCCEEDED(hr)) {
+            hr = IPersistFile_Save(file, startupPath, TRUE);
+            IPersistFile_Release(file);
+        }
+        IShellLinkW_Release(link);
+    }
+    return SUCCEEDED(hr);
+}
+static void changeStartup(int on) {
+    checkStartup();
+    if (startsAtLogin == on) return;
+    if (MessageBoxW(panel,
+                    on ? L"Start Compact Spectrum when you sign in to Windows?"
+                       : L"Remove Compact Spectrum.lnk from your Startup folder?",
+                    L"Compact Spectrum", MB_YESNO | MB_DEFBUTTON2) != IDYES)
+        return;
+    if (!*startupPath || !(on ? addShortcut() : DeleteFileW(startupPath)))
+        MessageBoxW(panel, L"Could not update your Startup shortcut.", L"Compact Spectrum",
+                    MB_ICONERROR);
+    checkStartup();
+}
+
+typedef struct {
+    Settings settings;
+    Options options;
+    int primary;
+    WCHAR path[2048];
+} Preset;
+static int slot;
+static const char *presetHelp = "Left / Right: slot    Space: save    Enter: load";
+static const char *presetHint = "Left / Right: slot    Space: save    Enter: load";
+static const WCHAR *slots[] = {L"slot1", L"slot2", L"slot3"};
+static void preset(int save) {
+    static Preset p;
+    BOOL found = *ini && GetPrivateProfileStructW(L"Presets", slots[slot], &p, sizeof p, ini);
+    if (save) {
+        if (found && MessageBoxW(panel, L"Replace this preset?", L"Compact Spectrum",
+                                 MB_YESNO | MB_DEFBUTTON2) != IDYES)
+            return;
+        p.settings = opt;
+        p.settings.peak = hold;
+        p.options = options;
+        p.primary = mode;
+        lstrcpyW(p.path, background);
+        if (!*ini || !WritePrivateProfileStructW(L"Presets", slots[slot], &p, sizeof p, ini) ||
+            !WritePrivateProfileStructW(L"PresetDisplay",slots[slot],&display,sizeof display,ini) ||
+            !WritePrivateProfileStructW(L"PresetVisuals", slots[slot], &style, sizeof style, ini))
+            MessageBoxW(panel, L"Could not save the preset.", L"Compact Spectrum", MB_ICONERROR);
+        else
+            presetHint = "Preset saved locally.";
+        return;
+    }
+    if (!found || !validSettings(p.settings) || !validOptions(p.options) ||
+        (unsigned)p.primary >= MODE_COUNT) {
+        MessageBoxW(panel, L"Save a preset to this slot first.", L"Compact Spectrum",
+                    MB_ICONINFORMATION);
+        return;
+    }
+    p.path[2047] = 0;
+    if (!loadMedia(p.path)) {
+        MessageBoxW(panel, L"Background unavailable. Current settings kept.", L"Compact Spectrum",
+                    MB_ICONWARNING);
+        return;
+    }
+    Visual v;
+    style = GetPrivateProfileStructW(L"PresetVisuals", slots[slot], &v, sizeof v, ini) && visualValid(v)
+                ? v
+                : automatic;
+    opt = p.settings;
+    Display saved;
+    if (GetPrivateProfileStructW(L"PresetDisplay",slots[slot],&saved,sizeof saved,ini) && displayValid(saved))
+        display = saved;
+    else {
+        display = FIXED_DISPLAY;
+        upgradeVisual();
+    }
+    hold = opt.peak;
+    options = p.options;
+    mode = (MeterMode)p.primary;
+    migrateLevels();
+    changeMode(mode);
+    presetHint = "Preset loaded.";
+    fonts();
+    appearance();
+    resizeMain(opt.width, opt.height);
+    refresh();
+}

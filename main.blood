@@ -1,0 +1,104 @@
+namespace spectrum
+
+priv extern service Desktop {
+    fn read(mut samples: [f64]) -> i32 = "meter_read"
+    fn draw(levels: [f64], rate: i32) = "meter_draw"
+}
+
+priv const N: u64 = 8192
+priv const TAU: f64 = 6.283185307179586
+
+// Build the Hann coefficients once, outside the capture loop.
+priv fn hann() -> Vec<f64> {
+    let window = Vec.filled<f64>(N, 0.0)
+    for i in 0..N {
+        window[i] = 0.5 - 0.5 * std.f64.cos(TAU * i.to_f64() / N.to_f64())
+    }
+    window
+}
+
+// Pack L + iR into a single radix-2 transform. Sum mirrored powers
+// to obtain stereo mean square without cancelling out-of-phase signals.
+priv fn analyze(window: [f64], audio: [f64], mut re: [f64], mut im: [f64], mut db: [f64]) {
+    let j: u64 = 0
+    for i in 0..N {
+        let win = window[i]
+        re[j] = audio[2*i] * win
+        im[j] = audio[2*i+1] * win
+        let bit = N / 2
+        while bit > 0 && j >= bit {
+            j -= bit
+            bit /= 2
+        }
+        j += bit
+    }
+    let size: u64 = 2
+    while size <= N {
+        let angle = -TAU / size.to_f64()
+        let wr = std.f64.cos(angle)
+        let wi = std.f64.sin(angle)
+        let base: u64 = 0
+        while base < N {
+            let x = 1.0
+            let y = 0.0
+            for a in base..(base + size / 2) {
+                let b = a + size / 2
+                let r = re[b] * x - im[b] * y
+                let t = re[b] * y + im[b] * x
+                re[b] = re[a] - r
+                im[b] = im[a] - t
+                re[a] += r
+                im[a] += t
+                let next = x * wr - y * wi
+                y = x * wi + y * wr
+                x = next
+            }
+            base += size
+        }
+        size *= 2
+    }
+    let scale = 4.0 / (N*N).to_f64()
+    db[0] = -120.0
+    for k in 1..(N/2) {
+        let m = N-k
+        let p = re[k]*re[k]+im[k]*im[k]+re[m]*re[m]+im[m]*im[m]
+        db[k] = 10.0 * std.f64.log10(p * scale + 0.000000000001)
+    }
+}
+
+pub fn main() {
+    provide { Desktop } {
+        let window = hann()
+        let audio = Vec.filled<f64>(2*N, 0.0)
+        let re = Vec.filled<f64>(N, 0.0)
+        let im = Vec.filled<f64>(N, 0.0)
+        let db = Vec.filled<f64>(N/2, -120.0)
+        while true {
+            let rate = Desktop.read(mut audio)
+            if rate < 0 { break }
+            if rate > 0 { analyze(window, audio, mut re, mut im, mut db) }
+            Desktop.draw(db, rate)
+        }
+    }
+}
+
+test "silence and calibrated opposite-phase tones at bass, mid and treble bins" {
+    let window = hann()
+    let audio = Vec.filled<f64>(2*N, 0.0)
+    let re = Vec.filled<f64>(N, 0.0)
+    let im = Vec.filled<f64>(N, 0.0)
+    let db = Vec.filled<f64>(N/2, 0.0)
+    analyze(window, audio, mut re, mut im, mut db)
+    assert db[500] < -110.0
+    let bins: Vec<u64> = [4, 171, 3413]
+    for k in bins {
+        for i in 0..N {
+            let v = 0.5 * std.f64.sin(TAU * (i*k).to_f64() / N.to_f64())
+            audio[2*i] = v
+            audio[2*i+1] = -v
+        }
+        analyze(window, audio, mut re, mut im, mut db)
+        assert db[k] > -6.03 && db[k] < -6.01
+        assert db[k+2] < -100.0
+    }
+}

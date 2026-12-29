@@ -1,0 +1,316 @@
+static double waveHeight(double amplitude) {
+    if (amplitude <= 0) return 0;
+    if (display.waveLinear) return amplitude;
+    return fmax(0., 1. - 20 * log10(amplitude) / display.waveFloor);
+}
+static void drawWaveform(int l, int t, int w, int h, uint32_t grid) {
+    int history = style.waveMs / 5;
+    int tracks = style.waveChannels == 1 || style.waveChannels == 2 ? 1 : 2;
+    double peak = 0;
+    for (int i = 0; i < history; i++) {
+        Block *q = &audioHistory.blocks[(audioHistory.head + HISTORY - history + i) % HISTORY];
+        for (int k = 0; k < tracks; k++) {
+            int c = tracks == 2 ? k : style.waveChannels - 1;
+            peak = fmax(peak, fmax(q->high[c], -q->low[c]));
+        }
+    }
+    static Zoom zoom;
+    double dt = fmin(64., fmax(0., frameTime - zoom.last));
+    double gain = viewGain(&zoom, peak, style.waveGain * .01, frameTime, paused);
+    // 54% is the resting size. Let transients use the remaining space.
+    // If even that would overflow, fit the entire trace, never individual samples.
+    double extent = waveHeight(peak * gain);
+    double fit = .49 / fmax(.49, .27 * extent);
+    static double recovery = 1;
+    if (!display.live)
+        recovery = 1;
+    else if (!paused)
+        recovery += (1 - recovery) * -expm1(-4 * dt / display.responseMs);
+    if (display.live) recovery = fmin(recovery, fit);
+    double half = h * .27 * (display.live ? recovery : fit) / (style.waveChannels == 3 ? 2 : 1);
+    for (int k = 0; k < tracks; k++) {
+        int c = tracks == 2 ? k : style.waveChannels - 1;
+        int base = t + h * (1 + 2 * k) / (2 * tracks);
+        if (!style.waveChannels) base = t + h / 2;
+        if (opt.grid && style.waveChannels) plotBox(l, base, w, 1, grid);
+        for (int i = 0; i < w; i++) {
+            double a = 0, b = 0;
+            for (int j = i * history / w; j < (i + 1) * history / w || j == i * history / w; j++) {
+                Block q = audioHistory.blocks[(audioHistory.head + HISTORY - history + j) % HISTORY];
+                a = fmin(a, q.low[c]);
+                b = fmax(b, q.high[c]);
+            }
+            double level = fmax(-a, b);
+            if (level < .00001) continue;
+            uint32_t ink = style.waveColor ? color(i / (double)w) : levelColor(level);
+            if (!style.waveChannels) {
+                int height = (int)round(waveHeight(level * gain) * half);
+                if (!height) continue;
+                plotBox(l + i, c ? base : base - height, 1, height, ink);
+            } else {
+                int top = (int)round(waveHeight(b * gain) * half);
+                int bottom = (int)round(waveHeight(-a * gain) * half);
+                plotBox(l + i, base - top, 1, top + bottom, ink);
+            }
+        }
+    }
+    if (!style.waveChannels) plotBox(l, t + h / 2, w, 1, grid);
+}
+static void drawSpectrogram(int l, int t, int w, int h, const double *db, size_t n) {
+    enum { W = 640, H = 256 };
+    // Keep intensity history, not precolored pixels. A palette/theme change
+    // can then recolor history without painting an opaque background.
+    static uint8_t pixels[H][W * 2];
+    static int at;
+    static uint64_t tick;
+    static int lastLow, lastHigh, lastRate, lastScale;
+    uint64_t now = (uint64_t)frameTime;
+    unsigned period = style.heatSpeed;
+    if (lastLow != style.heatLow || lastHigh != style.heatHigh || lastRate != displayRate ||
+        lastScale != style.heatScale) {
+        memset(pixels, 0, sizeof pixels);
+        lastLow = style.heatLow;
+        lastHigh = style.heatHigh;
+        lastRate = displayRate;
+        lastScale = style.heatScale;
+    }
+    if (!paused && now - tick >= period) {
+        // One column per selected time interval, independent of desktop/window refresh cadence.
+        int columns = (int)min((now - tick) / period, W);
+        if (!tick || now - tick > 1000) {
+            columns = 1;
+            tick = now;
+        } else
+            tick += columns * period;
+        for (int i = 0; i < H; i++) {
+            double f = frequencyAt(i / (double)H, style.heatLow, style.heatHigh, style.heatScale);
+            double g = frequencyAt((i + 1.) / H, style.heatLow, style.heatHigh, style.heatScale);
+            double a = -120;
+            if (rate && f < displayRate / 2.)
+                for (int k = bin(f, n); k <= bin(g, n); k++)
+                    a = fmax(a, db[k]);
+            uint8_t p = (uint8_t)round(unit((a + 120) / 120.) * 255);
+            for (int offset = 0; offset < columns; offset++) {
+                int col = (at + offset) % W;
+                pixels[i][col] = pixels[i][col + W] = p;
+            }
+        }
+        at = (at + columns) % W;
+    }
+    uint32_t ink[256] = {0};
+    unsigned opacity[256] = {0};
+    for (int i = 1; i < 256; i++) {
+        double db = i * (120. / 255) - 120 + style.heatGain;
+        double u = unit((db + 96) / 96);
+        double fade = unit(u * 1.55);
+        opacity[i] = (unsigned)round(256 * fade * fade * (3 - 2 * fade));
+        uint32_t c = style.heatMap ? spectrumColor(db) : ember(u);
+        ink[i] = pixelValue(c);
+    }
+    for (int row = 0; row < h; row++) {
+        uint32_t *dest = plot.data + (size_t)(t + row) * plot.stride + l;
+        const uint8_t *src = pixels[H - 1 - row * H / h] + at;
+        for (int x = 0; x < w; x++) {
+            int i = src[((x + 1) * W - 1) / w];
+            unsigned alpha = opacity[i];
+            if (!alpha) continue;
+            if (dest[x] == 0x010203) {
+                // A color-keyed desktop can only show or hide each pixel.
+                if (alpha >= 48) dest[x] = tint(ink[i], 96 + alpha * 160 / 256);
+            } else if (alpha == 256)
+                dest[x] = ink[i];
+            else
+                dest[x] = tint(ink[i], alpha) + tint(dest[x], 256 - alpha);
+        }
+    }
+}
+static void drawStereo(int l, int t, int w, int h, uint32_t grid, const double *peak, double corr) {
+    int x = l + w / 2, y = t + h / 2;
+    char text[80];
+
+    int fan = style.stereoView == 3;
+    int d = fan ? min(w * .47, h * .88) : min(w, h) * .45;
+    if (fan) y = t + h - px(8);
+    if (opt.grid && fan) {
+        Vertex arc[49];
+        for (int i = 0; i <= 48; i++) {
+            double a = i * 3.14159265 / 48;
+            arc[i] = (Vertex){x + round(d * cos(a)), y - round(d * sin(a))};
+        }
+        plotStroke(arc, 49, grid, 1);
+        plotBox(x, y - d, 1, d, grid);
+    } else if (opt.grid) {
+        Vertex a[] = {{x - d, y}, {x, y - d}, {x + d, y}, {x, y + d}, {x - d, y}};
+        plotStroke(a, 5, grid, 1);
+        plotBox(x, y - d, 1, 2 * d, grid);
+        plotBox(x - d, y, 2 * d, 1, grid);
+    }
+    static Zoom zoom;
+    double gain = viewGain(&zoom, fmax(peak[0], peak[1]), style.stereoZoom * .01, frameTime, paused);
+    // Keep a stable subset of the audio timeline across packet boundaries.
+    // Fade each point by its age; never accumulate stale pixels on the canvas.
+    static ScopeClock clock;
+    static int lag;
+    int span = min(traceFrames * 9 / 10, displayRate * 85 / 1000);
+    if (!paused) lag = scopeLag(&clock, traceEnd, displayRate, frameTime, traceFrames - span);
+    int end = traceFrames - min(lag, traceFrames - span);
+    int stride = max(1, (span + 2499) / 2500);
+    int first = end - span;
+    int phase = (traceEnd % stride + first % stride + stride - traceFrames % stride) % stride;
+    int size = style.stereoPoint;
+    for (int i = first + (stride - phase) % stride; i < end; i += stride) {
+        double a = trace[2 * i], b = trace[2 * i + 1], level = fmax(fabs(a), fabs(b));
+        if (level < 1e-6) continue;
+        double dx, dy;
+        if (fan) {
+            // Fold opposite polarities upward. Mono sits on the vertical axis.
+            double side = (b - a) * (a + b < 0 ? -1 : 1) * 1.65, mid = fabs(a + b);
+            double r = d * sqrt(level * gain) / sqrt(side * side + mid * mid);
+            dx = side * r;
+            dy = mid * r;
+        } else {
+            dx = (style.stereoView == 2 ? 2 * a : (a - b) * (style.stereoView ? 1. : 1.5)) * d * .475 * gain;
+            dy = (style.stereoView == 2 ? 2 * b : a + b) * d * .475 * gain;
+        }
+        int left = x + round(dx) - size / 2, top = y - round(dy) - size / 2;
+        double life = (i - end + span + 1.) / span;
+        unsigned alpha = round(255 * life * (1.45 - .45 * life));
+        if (!alpha) continue;
+        uint32_t ink = pixelValue(levelColor(level));
+        for (int py = max(t, top); py < min(t + h, top + size); py++) {
+            uint32_t *row = plot.data + (size_t)py * plot.stride;
+            for (int j = max(l, left); j < min(l + w, left + size); j++)
+                row[j] = row[j] == 0x010203 ? (alpha < 32 ? row[j] : tint(ink, alpha))
+                                            : tint(ink, alpha) + tint(row[j], 256 - alpha);
+        }
+    }
+    if (expanded && opt.labels) {
+        sprintf(text, "L     /     R      Correlation  %+.2f", corr);
+        caption(x, t + h - px(16), 0, DIM, text, CENTER_TEXT);
+    }
+}
+static void drawLevels(int l, int t, int w, int h, uint32_t grid, const double *peak, const double *rms) {
+    // One narrow pair of meters. Heights are measured in dB relative to full scale.
+    int step = style.rmsStyle ? 1 : max(3, px(4));
+    int height = max(1, h - px(16));
+    int bar = max(1, min(px(7), w / 3));
+    for (int c = 0; c < 2; c++) {
+        int x = l + w * (1 + 2 * c) / 4;
+        int bottom = t + height;
+        double db = 20 * log10(fmax(1e-6, rms[c]));
+        double peakDb = 20 * log10(fmax(1e-6, peak[c]));
+        int fill = round(height * unit(1 - db / style.rmsFloor));
+        plotBox(x - bar / 2, t, bar, height, grid);
+        for (int i = 0; i < fill; i += step) {
+            double level = style.rmsFloor * (1. - (double)i / height);
+            int size = min(fill - i, max(1, step - 1));
+            uint32_t ink = level >= -3    ? rgb8(255, 64, 70)
+                           : level >= -12 ? rgb8(246, 185, 43)
+                           : opt.light    ? rgb8(0, 165, 118)
+                                          : rgb8(52, 220, 154);
+            plotBox(x - bar / 2, bottom - i - size, bar, size, ink);
+        }
+        if (style.rmsPeaks && peakDb > style.rmsFloor) {
+            int marker = round((height - 2) * unit(peakDb / style.rmsFloor));
+            plotBox(x - bar / 2 - 1, t + marker, bar + 2, 2, WHITE);
+        }
+        caption(x, bottom + px(2), 1, DIM, c ? "R" : "L", CENTER_TEXT);
+    }
+}
+static void drawScope(int l, int t, int w, int h, uint32_t grid, const double *peak) {
+    int y = t + h / 2;
+    int len = min(traceFrames, max(2, displayRate * style.scopeMs / 1000));
+    static ScopeClock clock;
+    static int lag;
+    if (!paused)
+        lag = style.scopeTrigger ? 0 : scopeLag(&clock, traceEnd, displayRate, frameTime, traceFrames - len);
+    lag = min(lag, traceFrames - len);
+    int start = scopeStart(trace, traceFrames - lag, len, style.scopeChannel == 2, style.scopeTrigger);
+    if (opt.grid) plotBox(l, y, w, 1, grid);
+    static Vertex line[8192];
+    int layers = style.scopeChannel == 0 || style.scopeChannel == 4 ? 2 : 1;
+    static Zoom zoom;
+    double high = style.scopeChannel == 1   ? peak[0]
+                  : style.scopeChannel == 2 ? peak[1]
+                                            : fmax(peak[0], peak[1]);
+    double gain = viewGain(&zoom, high, style.scopeGain * .01, frameTime, paused);
+    // Nominal full scale spans 60% of the pane. Fit exceptional peaks
+    // with one common factor, preserving the shape of both channels.
+    double maxSample = 0;
+    for (int i = start; i < start + len; i++) {
+        double a = trace[2 * i], b = trace[2 * i + 1];
+        double p = style.scopeChannel == 1   ? fabs(a)
+                   : style.scopeChannel == 2 ? fabs(b)
+                   : style.scopeChannel == 3 ? fabs(.5 * (a + b))
+                                             : fmax(fabs(a), fabs(b));
+        maxSample = fmax(maxSample, p);
+    }
+    double amplitude = h * .30 * gain / fmax(1., maxSample * gain * .30 / .48);
+    for (int k = 0; k < layers; k++) {
+        int c = style.scopeChannel == 2 ? 1 : k;
+        for (int i = 0; i < len; i++) {
+            const double *pair = trace + 2 * (start + i);
+            double z = style.scopeChannel == 3 ? (pair[0] + pair[1]) * .5 : pair[c];
+            if (style.scopeChannel == 4) z = (c ? -1 : 1) * fabs(z);
+            line[i] = (Vertex){l + i * (w - 1) / (len - 1), y - round(amplitude * z)};
+        }
+        if (opt.palette == 6) {
+            for (int i = 1; i < len; i++)
+                plotStroke(line + i - 1, 2, color(i / (double)(len - 1)), 1);
+        } else
+            plotStroke(line, len, levelColor(style.scopeChannel == 3 ? high : peak[c]), 1);
+    }
+}
+static void drawVU(int l, int t, int w, int h, const double *avg) {
+    int y = t + h / 2;
+    char text[80];
+    int radius = min(w * .245, h * .85);
+    for (int c = 0; c < 2; c++) {
+        int cx = l + w * (1 + 2 * c) / 4, cy = y + radius * .44;
+        for (int i = 0; i <= 60; i++) {
+            double a = -1.05 + i * .035;
+            double inner = i % 10 ? .91 : .84;
+            Vertex pts[] = {{cx + radius * sin(a) * inner, cy - radius * cos(a) * inner},
+                            {cx + radius * sin(a), cy - radius * cos(a)}};
+            plotStroke(pts, 2, color(i / 60.), 2);
+        }
+        // Average-responding, sine calibrated. A -18 dB sine reads 0 VU.
+        double vu = 20 * log10(fmax(1e-6, avg[c] * 1.5707963)) - style.vuReference;
+        double a = 2.1 * unit((vu + style.vuScale) / (style.vuScale + 3.)) - 1.05;
+        Vertex needle[] = {{cx, cy}, {cx + .82 * radius * sin(a), cy - .82 * radius * cos(a)}};
+        plotStroke(needle, 2, WHITE, px(2));
+        if (expanded && opt.labels) {
+            sprintf(text, "%c    %+.1f VU", c ? 'R' : 'L', vu);
+            caption(cx, cy + 2, 0, DIM, text, CENTER_TEXT);
+        }
+    }
+}
+static void otherView(MeterMode mode, int l, int t, int w, int h, const double *db, size_t n, uint32_t grid) {
+    if (mode == WAVEFORM) {
+        drawWaveform(l, t, w, h, grid);
+        return;
+    }
+    if (mode == SPECTROGRAM) {
+        drawSpectrogram(l, t, w, h, db, n);
+        return;
+    }
+    Levels a = mode == VU || mode == LEVELS
+                   ? historyWindow(&audioHistory, mode == VU ? style.vuTime : style.rmsTime)
+                   : historyLevels(&audioHistory);
+    switch (mode) {
+    case STEREO:
+        drawStereo(l, t, w, h, grid, a.peak, a.correlation);
+        break;
+    case LEVELS:
+        drawLevels(l, t, w, h, grid, a.peak, a.rms);
+        break;
+    case SCOPE:
+        drawScope(l, t, w, h, grid, a.peak);
+        break;
+    case VU:
+        drawVU(l, t, w, h, a.avg);
+        break;
+    default:
+        break;
+    }
+}

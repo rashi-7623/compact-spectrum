@@ -1,0 +1,17 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/spectrum
+
+/native/
+/settings*.png
+/verify.png
+/spectrum.png
+
+/Compact-UI-*
+/AGENTS.md

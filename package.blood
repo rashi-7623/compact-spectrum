@@ -1,0 +1,14 @@
+Package {
+    name: "spectrum"
+    version: "0.1.0"
+    entry: "spectrum.main"
+    ffi: Ffi {
+        symbols: ["meter_*"]
+        windows: Link {
+            lib_dirs: ["native"]
+            libs: ["meter", "icon", "user32", "gdi32", "ole32", "uuid", "dwmapi", "comdlg32", "shell32", "gdiplus", "msimg32", "mfplat", "mfuuid", "mfreadwrite", "windowscodecs"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+    }
+}
+
