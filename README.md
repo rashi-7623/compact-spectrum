@@ -2,6 +2,8 @@
 
 **Alpha 0.1.0 · Windows 10 and 11 · Download and run, no install**
 
+![Built with Codex](https://img.shields.io/badge/Built_with-Codex-000000?style=flat-square)
+
 Compact Spectrum visualizes audio playing through the default Windows output device. It listens through WASAPI loopback and leaves playback unchanged.
 
 ## Download and run (clients)
