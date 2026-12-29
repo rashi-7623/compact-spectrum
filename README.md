@@ -1,8 +1,27 @@
 # Compact Spectrum
 
-**Alpha · Windows 10 and 11 · Source only**
+**Alpha 0.1.0 · Windows 10 and 11 · Download and run, no install**
 
 Compact Spectrum visualizes audio playing through the default Windows output device. It listens through WASAPI loopback and leaves playback unchanged.
+
+## Download and run (clients)
+
+1. Download `Compact-Spectrum-0.1.0-alpha.zip` and extract it anywhere.
+2. Run `Compact.exe`. There is no installer and nothing else to set up.
+3. Play audio through your default Windows output device; the display follows it automatically, including when you switch output devices.
+
+The alpha build is not code-signed yet, so Windows SmartScreen may show
+"Windows protected your PC" on first run. Choose **More info → Run anyway**
+if you received the zip from the project owner. Settings and presets are
+stored locally in `%LOCALAPPDATA%\CompactSpectrum`.
+
+Compact Spectrum only *reads* the audio mix of your default output device
+(WASAPI loopback) to draw the display. It does not record audio, does not
+send anything over the network, and does not change playback.
+
+Found a bug or have a request? Please open an issue:
+https://github.com/rashi-7623/compact-spectrum/issues
+Include your Windows version, output device, and what you expected to see.
 
 ## Views
 
@@ -41,3 +60,21 @@ Hover over a setting for help. Open the arrow beside a meter for its advanced co
 This is an early development build. Features, settings and preset formats may change before a stable release. The app currently provides visual monitoring only. It does not process, route or adjust audio output.
 
 The FFT is written in Blood. The meter engine uses C11, with a Windows host for audio capture, rendering and window management.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
+
+## Temporary packaging note
+
+This client download package (zip, license, version info, and this README
+section) was prepared temporarily by Muse on 2026-12-30 so the first alpha
+clients can download and run the app. It is a stopgap, not the project's
+release process. Development and release management are handed back to
+Codex; Codex should review, replace, or formalize this packaging (signing,
+GitHub Releases, versioning) as part of taking the project over.
+Known gap left for Codex: `Compact.exe` has no Windows version-info
+resource yet. Adding VERSIONINFO to `compact.rc` fails to link because
+Blood embeds its own VERSIONINFO resource (duplicate resource error,
+verified 2026-12-30), so version metadata needs to go through Blood's
+packaging configuration instead.
