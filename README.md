@@ -6,7 +6,9 @@ Compact Spectrum visualizes audio playing through the default Windows output dev
 
 ## Download and run (clients)
 
-1. Download `Compact-Spectrum-0.1.0-alpha.zip` and extract it anywhere.
+**[Download Compact Spectrum 0.1.0-alpha (zip)](https://github.com/rashi-7623/compact-spectrum/releases/download/v0.1.0-alpha/Compact-Spectrum-0.1.0-alpha.zip)**
+
+1. Download the zip above and extract it anywhere.
 2. Run `Compact.exe`. There is no installer and nothing else to set up.
 3. Play audio through your default Windows output device; the display follows it automatically, including when you switch output devices.
 
