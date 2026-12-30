@@ -256,6 +256,16 @@ static void maximizeWindow(void) {
     ShowWindow(window, IsZoomed(window) ? SW_RESTORE : SW_MAXIMIZE);
 }
 static int dragHeight(int h) { return min(px(64), min(h * 46 / 100, max(px(52), h / 3))); }
+static int captionAt(POINT p, int h) {
+    int limit = dragHeight(h);
+    int i = paneAt(p);
+    if (meterCount > 1 && i >= 0) {
+        if (panes[i].top) return 0;
+        // Leave a body target above the first horizontal divider in short stacks.
+        limit = min(limit, panes[i].bottom / 2);
+    }
+    return p.y < limit && dividerAt(p) < 0;
+}
 static int action(int x, int y, int w);
 
 static void toggle(int i) {
@@ -486,7 +496,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (x >= w - e) return HTRIGHT;
         int tool = action(x, y, w);
         if (tool == QUICK_MAX) return HTMAXBUTTON;
-        if (tool < 0 && y < dragHeight(b) && dividerAt(p) < 0) return HTCAPTION;
+        if (tool < 0 && captionAt(p, b)) return HTCAPTION;
         return HTCLIENT;
     }
     case WM_LBUTTONDOWN: {
@@ -513,7 +523,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                     SetCursor(LoadCursor(NULL, dividers[k].axis ? IDC_SIZENS : IDC_SIZEWE));
                     return TRUE;
                 }
-                if (p.y < dragHeight(r.bottom)) {
+                if (captionAt(p, r.bottom)) {
                     SetCursor(LoadCursor(NULL, IDC_SIZEALL));
                     return TRUE;
                 }
