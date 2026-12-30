@@ -27,7 +27,7 @@ static Row rowAt(int i) {
     if (r.value == &opt.high) r.min = opt.low + 1;
     if (r.value == &opt.floor) r.max = min(0, opt.ceil - 1);
     if (r.value == &opt.ceil) r.min = max(-96, opt.floor + 1);
-    if (r.value == &opt.width) r.min = round(px(520) / dpi);
+    if (r.value == &opt.width) r.min = round(px(265) / dpi);
     if (r.value == &opt.height) r.min = round(px(104) / dpi);
     return r;
 }
@@ -49,6 +49,7 @@ static void setValue(Row r, int v) {
     if (tab == TUNE &&
         (r.value == &opt.low || r.value == &opt.high || r.value == &opt.floor || r.value == &opt.ceil))
         resetGraph = 1;
+    if (r.value == &style.heatMap && !v) work.paint[SPECTROGRAM] = (Paint){0};
     if (r.value == &opt.palette) mapPalette(opt.palette);
     if (tab == COLORS || tab == PLACEMENT) appearance();
     if (tab == PLACEMENT) checkDesktop = 0;
@@ -101,7 +102,7 @@ static void switchControl(int idx, const void *key, int on, int cy) {
 #include "picker.h"
 static const char *descriptions[MODE_COUNT] = {
     "Frequency levels", "Stereo history",     "Frequency over time", "Width and correlation",
-    "Stereo levels", "Live stereo signal", "Calibrated average", "Wide sample view"};
+    "Stereo levels",    "Live stereo signal", "Calibrated average",  "Wide sample view"};
 static void meterGlyph(int i, int y, COLORREF ink) {
     int x = pt(34);
     y = pt(y);
@@ -226,9 +227,12 @@ static void paintRow(Row row, int y, int idx) {
         break;
     }
     case ANCHOR:
-        for (int j = 0; j < 9; j++)
-            segment(156 + 104 * (j % 3), y + 36 * (j / 3 - 1), 104, anchorNames[anchors[j]],
-                    dock.anchor == anchors[j]);
+        for (int j = 0; j < 9; j++) {
+            int x = 156 + 104 * (j % 3), top = y + 36 * (j / 3 - 1);
+            int selected = dock.anchor == anchors[j];
+            segment(x, top, 104, "", selected);
+            zoneIcon(pt(x + 50), pt(top + 15), j, pt(4), selected ? GREEN : WHITE);
+        }
         break;
     case VALUE: {
         int val = clamp(*row.value, row.min, row.max);
@@ -306,7 +310,7 @@ static void paintRow(Row row, int y, int idx) {
         segment(156, y, 36, "<", 0);
         char number[16];
         sprintf(number, "%d / 12", slot + 1);
-        centeredText(pt(220), pt(y+15), textFont, WHITE, number, TA_CENTER);
+        centeredText(pt(220), pt(y + 15), textFont, WHITE, number, TA_CENTER);
         segment(250, y, 36, ">", 0);
         segment(288, y, 90, "Save", 0);
         segment(378, y, 90, "Load", 0);
@@ -342,7 +346,8 @@ static const char *panelHint(void) {
     Row r = rowAt(i);
     if (r.kind == STREAM) return "Show two wide waveforms with a slim stereo meter between them.";
     if (r.kind == PAINT) return "Choose a ramp, reverse it or edit three colors for this meter.";
-    if (r.value == &work.sensitivity) return "Above 100%, loud passages travel farther. Audio stays unchanged.";
+    if (r.value == &work.sensitivity)
+        return "100% uses dB. Raise it to focus on recent levels and accent beats.";
     if (r.value == &work.traceMs) return "Limited by the last 8192 samples at the current sample rate.";
     if (r.kind == EQUALIZE) return "Reset the pane dividers without changing the meter order.";
     if (r.value == &layout.shape) return "Drag a graph to swap it. Drag its edge to resize it.";
@@ -353,13 +358,22 @@ static const char *panelHint(void) {
     if (r.value == &style.scopeChannel) return "Both overlays the channels. Mix combines them into one.";
     if (r.value == &style.waveChannels) return "L / R shows left above the line and right below.";
     if (r.value == &dynamics.averageMs) return "Average recent peaks. Longer windows ignore brief jumps.";
-    if (r.value == &dynamics.waveInk) return "Peak Hz follows the strongest pitch. Tone reacts to treble too.";
+    if (r.value == &dynamics.waveInk)
+        return "Peak Hz follows the strongest frequency. Tone reacts to treble too.";
     if (r.value == &dynamics.peakMs) return "Short windows let peak markers fall sooner after a hit.";
     if (r.value == &dynamics.reactiveBars) return "Color the entire bar by its channel level as it changes.";
     if (r.value == &dynamics.riseMs) return "Shorter rise times make bars and peaks react faster.";
     if (r.value == &dynamics.decayDb) return "Higher values make bars and peaks fall faster.";
     if (r.kind == MONITOR) return "Move the visualizer to another display.";
-    if (r.kind == ANCHOR) return "Snap to a screen edge or corner. Free restores your window.";
+    if (r.kind == ANCHOR) {
+        POINT cursor;
+        GetCursorPos(&cursor);
+        ScreenToClient(panel, &cursor);
+        int dy = round(cursor.y / panelScale) - rowY(i) + 36;
+        if (hoveredRow == i && hoverX >= 156 && hoverX < 468 && dy >= 0 && dy < 108)
+            return anchorNames[anchors[dy / 36 * 3 + (hoverX - 156) / 104]];
+        return "Center restores free placement. Choose an edge or corner to snap.";
+    }
     if (r.value == &dock.depth) return "Change the thickness of a strip along a screen edge.";
     if (r.value == &style.heatScale)
         return hoverX < 156    ? "Log spaces octaves evenly. Linear spaces Hz. Mel follows pitch."
@@ -525,7 +539,9 @@ static void meterMenu(int id, HWND owner) {
     if ((unsigned)id >= MODE_COUNT) return;
     HMENU menu = CreatePopupMenu();
     Paint *p = &work.paint[id];
-    AppendMenuA(menu, MF_STRING, 1, id == LEVELS ? "RMS && Peak settings..." : modes[id]);
+    char title[64];
+    snprintf(title, sizeof title, "%s settings...", id == LEVELS ? "RMS && Peak" : modes[id]);
+    AppendMenuA(menu, MF_STRING, 1, title);
     AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
     for (int i = 0; i < PAINT_COUNT; i++) {
         if (i == CUSTOM) continue;
@@ -551,7 +567,10 @@ static void meterMenu(int id, HWND owner) {
         at = (POINT){pt(RAIL + 260), pt(rowY(max(0, focused)) + 15)};
         ClientToScreen(panel, &at);
     }
-    int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, at.x, at.y, 0, owner, NULL);
+    if (owner == panel) SetTimer(window, 42, 16, NULL);
+    int cmd =
+        TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, at.x, at.y, 0, owner, NULL);
+    if (owner == panel) KillTimer(window, 42);
     DestroyMenu(menu);
     if (!cmd) return;
     if (cmd == 1) {
@@ -560,6 +579,7 @@ static void meterMenu(int id, HWND owner) {
         return;
     }
     if (cmd >= 10 && cmd < 10 + PAINT_COUNT) p->palette = cmd - 10;
+
     if (cmd == 2) p->reverse = !p->reverse;
     if (cmd == 3 || cmd == 4) {
         p->palette = cmd == 3 ? RAINBOW : FROST;
@@ -580,16 +600,24 @@ static void meterMenu(int id, HWND owner) {
         Paint edited = *p;
         if (p->palette != CUSTOM) {
             activePaint = id;
-            for (int i = 0; i < 3; i++) edited.stops[i] = sampleStop(paletteId(), i * .5, p);
+            for (int i = 0; i < 3; i++)
+                edited.stops[i] = sampleStop(paletteId(), i * .5, p);
             activePaint = MODE_COUNT;
         }
-        CHOOSECOLORW cc = {.lStructSize = sizeof cc, .hwndOwner = owner, .lpCustColors = recent,
-                           .rgbResult = edited.stops[cmd - 30], .Flags = CC_FULLOPEN | CC_RGBINIT};
-        if (!ChooseColorW(&cc)) return;
+        CHOOSECOLORW cc = {.lStructSize = sizeof cc,
+                           .hwndOwner = owner,
+                           .lpCustColors = recent,
+                           .rgbResult = edited.stops[cmd - 30],
+                           .Flags = CC_FULLOPEN | CC_RGBINIT};
+        SetTimer(window, 42, 16, NULL);
+        BOOL accepted = ChooseColorW(&cc);
+        KillTimer(window, 42);
+        if (!accepted) return;
         edited.stops[cmd - 30] = cc.rgbResult;
         edited.palette = CUSTOM;
         *p = edited;
     }
+    if (id == SPECTROGRAM && (cmd == 2 || cmd >= 10)) style.heatMap = 1;
     changed();
     if (panel) InvalidateRect(panel, NULL, FALSE);
 }
@@ -709,10 +737,14 @@ static void panelClick(int x, int y) {
         options.extra[0] = LEVELS + 1;
         options.extra[1] = LONG_TRACE + 1;
         opt.meters = 1;
-        layout = (Arrangement){.shape = ACROSS, .horizontal = {477,523}};
-        work = INITIAL_WORKSPACE;
-        work.paint[WAVEFORM].palette = RAINBOW;
-        work.paint[LONG_TRACE].palette = opt.light ? INK : MONO;
+        layout = (Arrangement){.shape = ACROSS, .horizontal = {477, 523}};
+        work.tail[0] = work.tail[1] = 0;
+        work.paint[WAVEFORM] = (Paint){RAINBOW};
+        work.paint[LONG_TRACE] = (Paint){opt.light ? INK : MONO};
+        work.traceMs = 150;
+        work.traceGain = 100;
+        work.traceChannel = 0;
+        work.traceFill = 1;
         style.waveChannels = 0;
         style.waveMs = 2000;
         dynamics.waveInk = BY_BRIGHTNESS;
@@ -723,7 +755,10 @@ static void panelClick(int x, int y) {
         refresh();
         return;
     }
-    if (r.kind == PAINT) { meterMenu(tune, panel); return; }
+    if (r.kind == PAINT) {
+        meterMenu(tune, panel);
+        return;
+    }
     if (r.kind == MONITOR) {
         monitorMenu();
         return;
@@ -1033,7 +1068,7 @@ static LRESULT CALLBACK panelProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         }
         if (wp >= '1' && wp < '1' + MODE_COUNT) {
             if (tab == TUNE) openPage(TUNE, wp - '1');
-            changeMode(wp - '1');
+            shortcutMode(wp - '1');
             return 0;
         }
         if (tab >= TUNE && (wp == VK_BACK || wp == VK_ESCAPE || wp == VK_TAB)) {

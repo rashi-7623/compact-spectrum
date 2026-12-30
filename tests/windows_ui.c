@@ -1,4 +1,5 @@
 // Manual desktop smoke test. The settings panel opens briefly against an isolated test window.
+#define COMPACT_UI_TEST
 #include "../windows.c"
 #include <assert.h>
 static void initPanel(void) {
@@ -15,8 +16,8 @@ static void initPanel(void) {
     wc.hInstance = GetModuleHandleW(NULL);
     wc.lpszClassName = L"CompactUITest";
     assert(RegisterClassW(&wc));
-    window = CreateWindowW(wc.lpszClassName, L"Meter test", WS_POPUP | WS_THICKFRAME, 20, 20, 800, 300, NULL,
-                           NULL, wc.hInstance, 0);
+    window = CreateWindowW(wc.lpszClassName, L"Meter test", WS_OVERLAPPEDWINDOW, 20, 20, 800, 300, NULL, NULL,
+                           wc.hInstance, 0);
     assert(window);
     assert(!*ini); // Test windows never load or write the user's settings.
     openPanel();
@@ -74,11 +75,64 @@ int main(void) {
     SendMessageW(window, WM_LBUTTONUP, 0, MAKELPARAM(550, 100));
     GetWindowRect(window, &r);
     assert(EqualRect(&bounds, &r));
-    SendMessageW(window, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(300, px(45)));
-    SendMessageW(window, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(320, px(45) + 10));
-    SendMessageW(window, WM_LBUTTONUP, 0, MAKELPARAM(300, px(45)));
-    GetWindowRect(window, &r);
-    assert(r.left == bounds.left + 20 && r.top == bounds.top + 10);
+    // Native drags enter the shell move loop, so test its hit targets here.
+    assert(SendMessageW(window, WM_NCHITTEST, 0, MAKELPARAM(bounds.left + 300, bounds.top + px(45))) ==
+           HTCAPTION);
+    assert(SendMessageW(window, WM_NCHITTEST, 0, MAKELPARAM(bounds.right - px(49), bounds.top + px(21))) ==
+           HTMAXBUTTON);
+    for (int step = 2; step <= 4; step++) {
+        scale = step * .5;
+        assert(action(px(202), px(21), px(600)) == QUICK_SNAP);
+        snapGrid = 1;
+        for (int j = 0; j < 9; j++)
+            assert(action(px(30 + j % 3 * 44), px(21 + j / 3 * 30), px(600)) == QUICK_ZONE + j);
+        snapGrid = 0;
+    }
+    scale = 1;
+    go(PRESETS);
+    clickAt(290, rowY(2) + 15);
+    assert(meterCount == 3 && meterList[1] == LEVELS && meterList[2] == LONG_TRACE);
+    assert(work.paint[WAVEFORM].palette == RAINBOW && dynamics.waveInk == BY_BRIGHTNESS);
+    for (int step = 2; step <= 4; step++) {
+        scale = step * .5;
+        int w = px(1200), h = px(170);
+        arrange(w, h);
+        int width = panes[1].right - panes[1].left;
+        assert(width <= px(60));
+        SendMessageW(window, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(w / 2, h / 2));
+        SendMessageW(window, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(w / 4, h / 2));
+        SendMessageW(window, WM_LBUTTONUP, 0, MAKELPARAM(w / 4, h / 2));
+        selectMeters();
+        arrange(w, h);
+        assert(meterList[0] == LEVELS && abs(panes[0].right - width) <= 2);
+        dragSplit = dividerAt((POINT){panes[0].right, h / 2});
+        moveDivider((POINT){px(80), h / 2});
+        dragSplit = -1;
+        arrange(w, h);
+        assert(abs(panes[0].right - px(80)) <= 2);
+        clickAt(290, rowY(2) + 15);
+    }
+    scale = 1;
+    clickAt(167, rowY(1) + 15);
+    assert(slot == 11);
+    clickAt(265, rowY(1) + 15);
+    assert(slot == 0);
+    shortcutMode(LEVELS);
+    assert(!showing(LEVELS));
+    shortcutMode(LEVELS);
+    assert(showing(LEVELS));
+    for (int i = 0; i < MODE_COUNT; i++)
+        if (!showing(i)) flipMeter(i);
+    assert(meterCount == MAX_PANES);
+    for (int shape = TILES; shape <= DOWN; shape++) {
+        layout.shape = shape;
+        arrange(970, 400);
+        assert(dividerCount == meterCount - 1);
+        for (int i = 0; i < meterCount; i++) {
+            RECT a = panes[i];
+            assert(paneAt((POINT){(a.left + a.right) / 2, (a.top + a.bottom) / 2}) == i);
+        }
+    }
     go(DISPLAY);
     clickAt(380, rowY(0) + 15);
     assert(display.live && rowCount() == 5);
@@ -122,6 +176,7 @@ int main(void) {
                  SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE);
     wheel(panel, -480);
     assert(scrollY > 0);
-    puts("OK: snap positions, drag targets, Live, sidebar, editor wheel, keyboard, picker, short viewport");
+    puts("OK: snap and caption targets, 8 panes, stereo swaps and resize at 1x/1.5x/2x, Stream, slots, Live, "
+         "sidebar, wheel, keyboard, picker");
     return 0;
 }

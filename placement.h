@@ -54,6 +54,7 @@ static int minStrip(int where) {
 }
 static void snapTo(int where, int index) {
     if (locked || applyingDock || IsIconic(window)) return;
+    if (IsZoomed(window)) ShowWindow(window, SW_RESTORE);
     Screens s = screens();
     if (!s.count) return;
     MONITORINFOEXW mi = s.info[index >= 0 && index < s.count ? index : s.current];

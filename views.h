@@ -200,8 +200,24 @@ static void drawStereo(int l, int t, int w, int h, uint32_t grid, const double *
         caption(x, t + h - px(16), 0, DIM, text, CENTER_TEXT);
     }
 }
+// At 100% the dB scale stays linear. Higher settings expand motion near
+// the recent programme level, without changing the audio or the peak data.
+static double levelFocus;
+static void updateLevelFocus(double recent) {
+    if (paused) return;
+    double target = recent > .0001 ? fmin(36., fmax(0., -10 - 20 * log10(recent) - liveDb)) : 0;
+    static double last;
+    double dt = frameTime - last;
+    levelFocus += (target - levelFocus) * (last && dt < 500 ? -expm1(-fmax(0, dt) / 850.) : 1);
+    last = frameTime;
+}
 static double levelPosition(double db) {
-    return pow(unit(1 - db / style.rmsFloor), work.sensitivity * .01);
+    double strength = work.sensitivity * .01;
+    double focus = levelFocus * unit((strength - 1) / 2);
+    // Compress only the headroom so a strong beat still moves the marker.
+    double adjusted = db + focus;
+    if (focus > 0 && adjusted > -6) adjusted = -6 + 6 * (adjusted + 6) / (focus + 6);
+    return pow(unit(1 - adjusted / style.rmsFloor), strength);
 }
 static void drawLevels(int l, int t, int w, int h, uint32_t grid, const double *peak, const double *rms) {
     static double rmsDb[2] = {-120, -120}, markerDb[2] = {-120, -120}, last;
@@ -231,7 +247,7 @@ static void drawLevels(int l, int t, int w, int h, uint32_t grid, const double *
             uint32_t ink = barInk((i + size) / (double)height, amount);
             plotBox(x - bar / 2, bottom - i - size, bar, size, ink);
         }
-        if (style.rmsPeaks && peakDb > style.rmsFloor) {
+        if (style.rmsPeaks && levelPosition(peakDb) > 0) {
             int marker = round((height - 2) * (1 - levelPosition(peakDb)));
             plotBox(x - bar / 2 - 1, t + marker, bar + 2, 2, WHITE);
         }
@@ -288,7 +304,8 @@ static void drawLongTrace(int l, int t, int w, int h, uint32_t grid) {
     if (!trace || traceFrames < 2) return;
     int len = min(traceFrames, max(2, displayRate * work.traceMs / 1000));
     int center = t + h / 2;
-    double gain = .48 * h * work.traceGain / 100. * pow(10., liveDb / 20.);
+    static Zoom traceZoom;
+    double gain = .48 * h * work.traceGain / 100. * viewGain(&traceZoom, livePeak, 1., frameTime, paused);
     if (opt.grid) plotBox(l, center, w, 1, grid);
     int last = center;
     for (int x = 0; x < w; x++) {

@@ -221,12 +221,13 @@ static void fonts(void) {
 static int adjustingSize;
 static void resizeMain(int width, int height) {
     if (locked) return;
+    if (IsZoomed(window)) ShowWindow(window, SW_RESTORE);
     RECT a, r;
     GetWindowRect(window, &r);
     MONITORINFO mi = {sizeof mi};
     GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mi);
     a = mi.rcWork;
-    int w = min(a.right - a.left, max(px(520), round(width * dpi)));
+    int w = min(a.right - a.left, max(px(265), round(width * dpi)));
     int h = min(a.bottom - a.top, max(px(104), round(height * dpi)));
     adjustingSize++;
     SetWindowPos(window, NULL, max(a.left, min(r.left, a.right - w)), max(a.top, min(r.top, a.bottom - h)), w,
@@ -245,13 +246,27 @@ static void updateDeskTools(void);
 #include "capture.h"
 
 // Drawing and hit testing share the same bounds at all window sizes and DPI scales.
-enum { QUICK_SETTINGS = 5, QUICK_DESKTOP, QUICK_FIT, QUICK_LAYOUT };
-static int showHandle, keyboardTools;
+enum { QUICK_SETTINGS = 5, QUICK_DESKTOP, QUICK_FIT, QUICK_LAYOUT, QUICK_MAX, QUICK_SNAP, QUICK_ZONE };
+static int showHandle, keyboardTools, snapGrid;
+static int modalFrame;
+static void pumpModalAudio(void);
+static void maximizeWindow(void) {
+    if (locked) return;
+    if (dock.anchor) snapTo(FREE, -1);
+    ShowWindow(window, IsZoomed(window) ? SW_RESTORE : SW_MAXIMIZE);
+}
 static int dragHeight(int h) { return min(px(64), min(h * 46 / 100, max(px(52), h / 3))); }
 static int action(int x, int y, int w);
 
 static void toggle(int i) {
     repaint = 1;
+    if (i == QUICK_SNAP) {
+        snapGrid = !snapGrid;
+        return;
+    }
+    snapGrid = 0;
+    if (i >= QUICK_ZONE && i < QUICK_ZONE + 9) snapTo(anchors[i - QUICK_ZONE], -1);
+    if (i == QUICK_MAX) maximizeWindow();
     if (i == 0) DestroyWindow(window);
     if (i == 1) ShowWindow(window, SW_MINIMIZE);
     if (i == 2) {
@@ -274,8 +289,8 @@ static void toggle(int i) {
     if (i == 5) openPanel();
     if (i == 2 || i == 4) changed();
 }
-// Avoid the nested Win32 caption move loop: audio, analysis and painting
-// continue on the normal frame clock while either window has capture.
+// Settings has a lightweight captured drag. The main caption delegates to
+// Windows for Snap Layouts and uses a timer inside the system move loop.
 static HWND movingWindow;
 static POINT grabOffset;
 static void beginMove(HWND h, POINT mouse) {
@@ -284,13 +299,6 @@ static void beginMove(HWND h, POINT mouse) {
     grabOffset = (POINT){mouse.x - bounds.left, mouse.y - bounds.top};
     SetCapture(h);
     movingWindow = h;
-    if (h == window) {
-        if (dock.anchor) {
-            snapTo(FREE, -1);
-            grabOffset.x = min(grabOffset.x, max(1, (int)round(opt.width * dpi) - px(12)));
-        }
-        releaseDock();
-    }
 }
 static void moveToPointer(HWND h, LPARAM lp) {
     POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
@@ -322,7 +330,26 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         trayAdd();
         return 0;
     }
-    if (!locked && moveEvent(h, msg, wp, lp)) return 0;
+    if (msg == WM_NCLBUTTONDBLCLK && wp == HTCAPTION && !locked) {
+        maximizeWindow();
+        return 0;
+    }
+    if (msg == WM_NCLBUTTONDOWN && wp == HTMAXBUTTON && !locked) {
+        maximizeWindow();
+        return 0;
+    }
+    if (msg == WM_NCLBUTTONDOWN && wp == HTCAPTION && !locked && dock.anchor) {
+        POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        RECT before;
+        GetWindowRect(h, &before);
+        int delta = p.y - before.top;
+        snapTo(FREE, -1);
+        RECT restored;
+        GetWindowRect(h, &restored);
+        int offset =
+            MulDiv(p.x - before.left, restored.right - restored.left, max(1, before.right - before.left));
+        SetWindowPos(h, NULL, p.x - offset, p.y - delta, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
     switch (msg) {
     case WM_MOUSEWHEEL:
         // With inactive-window scrolling disabled, Windows can send the wheel
@@ -385,9 +412,40 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         break;
     case WM_ENTERSIZEMOVE:
         if (!locked) releaseDock();
+        SetTimer(h, 42, 16, NULL);
+        break;
+    case WM_ENTERMENULOOP:
+        SetTimer(h, 42, 16, NULL);
+        break;
+    case WM_EXITMENULOOP:
+    case WM_EXITSIZEMOVE:
+        KillTimer(h, 42);
+        repaint = 1;
+        break;
+    case WM_TIMER:
+        if (wp == 42 && !modalFrame) pumpModalAudio();
+        return 0;
+    case WM_NCMOUSEMOVE:
+        if (!locked) {
+            showHandle = repaint = 1;
+            TRACKMOUSEEVENT track = {sizeof track, TME_LEAVE | TME_NONCLIENT, h, 0};
+            TrackMouseEvent(&track);
+        }
+        break;
+    case WM_NCMOUSELEAVE:
+        showHandle = 0;
+        repaint = 1;
+        break;
+    case WM_NCRBUTTONUP:
+        if (wp == HTCAPTION && !locked) {
+            POINT at = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            ScreenToClient(h, &at);
+            SendMessageW(h, WM_RBUTTONUP, 0, MAKELPARAM(at.x, at.y));
+            return 0;
+        }
         break;
     case WM_SIZE:
-        if (adjustingSize || applyingDock || dock.anchor) {
+        if (adjustingSize || applyingDock || dock.anchor || wp == SIZE_MAXIMIZED) {
             repaint = 1;
             return 0;
         }
@@ -398,20 +456,37 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             changed();
         }
         return 0;
-    case WM_GETMINMAXINFO:
-        ((MINMAXINFO *)lp)->ptMinTrackSize = (POINT){dock.anchor ? px(265) : px(520), px(104)};
+    case WM_GETMINMAXINFO: {
+        MINMAXINFO *info = (MINMAXINFO *)lp;
+        info->ptMinTrackSize = (POINT){px(265), px(104)};
+        MONITORINFO mi = {sizeof mi};
+        if (GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi)) {
+            RECT a = mi.rcWork;
+            info->ptMaxPosition = (POINT){a.left - mi.rcMonitor.left, a.top - mi.rcMonitor.top};
+            info->ptMaxSize = (POINT){a.right - a.left, a.bottom - a.top};
+        }
         return 0;
+    }
     case WM_NCCALCSIZE:
+        if (IsZoomed(h) && !locked) {
+            RECT *clientRect = (RECT *)lp;
+            MONITORINFO mi = {sizeof mi};
+            if (GetMonitorInfoW(MonitorFromRect(clientRect, MONITOR_DEFAULTTONEAREST), &mi))
+                IntersectRect(clientRect, clientRect, &mi.rcWork);
+        }
         return 0;
     case WM_NCHITTEST: {
         if (locked) return HTTRANSPARENT;
         POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         ScreenToClient(h, &p);
-        int x = p.x, y = p.y, w = r.right, b = r.bottom, e = px(5);
+        int x = p.x, y = p.y, w = r.right, b = r.bottom, e = IsZoomed(h) ? 0 : px(5);
         if (y < e) return x < e ? HTTOPLEFT : x >= w - e ? HTTOPRIGHT : HTTOP;
         if (y >= b - e) return x < e ? HTBOTTOMLEFT : x >= w - e ? HTBOTTOMRIGHT : HTBOTTOM;
         if (x < e) return HTLEFT;
         if (x >= w - e) return HTRIGHT;
+        int tool = action(x, y, w);
+        if (tool == QUICK_MAX) return HTMAXBUTTON;
+        if (tool < 0 && y < dragHeight(b) && dividerAt(p) < 0) return HTCAPTION;
         return HTCLIENT;
     }
     case WM_LBUTTONDOWN: {
@@ -455,17 +530,6 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         if (pressed == 1 && (abs(pos.x - origin.x) > px(4) || abs(pos.y - origin.y) > px(4))) {
-            if (origin.y < dragHeight(r.bottom)) {
-                pressed = 0;
-                POINT p = origin;
-                ClientToScreen(h, &p);
-                POINT next = pos;
-                ClientToScreen(h, &next);
-                beginMove(h, p);
-                ScreenToClient(h, &next);
-                moveToPointer(h, MAKELPARAM(next.x, next.y));
-                return 0;
-            }
             pressed = 2;
             dragSource = paneAt(origin);
         }
@@ -482,7 +546,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_MOUSELEAVE:
-        showHandle = 0;
+        showHandle = snapGrid = 0;
         repaint = 1;
         return 0;
     case WM_CAPTURECHANGED:
@@ -494,10 +558,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (pressed == 2 && dragSource >= 0 && dragSource < meterCount) {
             int target = paneAt((POINT){GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});
             if (target >= 0 && target != dragSource) {
-                int tmp = meterList[target];
-                meterList[target] = meterList[dragSource];
-                meterList[dragSource] = tmp;
-                commitOrder();
+                swapPanes(dragSource, target);
                 resetGraph = 1;
                 changed();
             }
@@ -524,13 +585,13 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (wp == 'F') fitMonitor();
             if (wp == 'L') toggle(QUICK_LAYOUT);
             if (wp == 'D') setLock(!locked);
-            if (wp >= '1' && wp < '1' + MODE_COUNT) changeMode(wp - '1');
+            if (wp >= '1' && wp < '1' + MODE_COUNT) shortcutMode(wp - '1');
             if (wp == VK_TAB) {
                 keyboardTools = !keyboardTools;
                 repaint = 1;
             }
             if (wp == VK_ESCAPE) {
-                keyboardTools = 0;
+                keyboardTools = snapGrid = 0;
                 repaint = 1;
             }
         }
@@ -577,6 +638,7 @@ static __declspec(noinline) int start(size_t length) {
     trace = calloc(length, sizeof(double));
     if (!ring || !trace) return 0;
     WNDCLASSW wc = {0};
+    wc.style = CS_DBLCLKS;
     wc.hIcon = LoadIconW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(101));
     wc.lpfnWndProc = proc;
     wc.hInstance = GetModuleHandleW(NULL);
@@ -592,9 +654,8 @@ static __declspec(noinline) int start(size_t length) {
     }
     int w = min(round(opt.width * dpi), a.right - a.left), h = min(round(opt.height * dpi), a.bottom - a.top);
     window = CreateWindowExW(WS_EX_APPWINDOW | WS_EX_LAYERED, wc.lpszClassName, L"Compact | Desktop Spectrum",
-                             WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_SYSMENU,
-                             a.left + (a.right - a.left - w) / 2, min(a.top + px(54), a.bottom - h), w, h,
-                             NULL, NULL, wc.hInstance, NULL);
+                             WS_OVERLAPPEDWINDOW, a.left + (a.right - a.left - w) / 2,
+                             min(a.top + px(54), a.bottom - h), w, h, NULL, NULL, wc.hInstance, NULL);
     if (!window) return 0;
     appearance();
     if (pin) SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -653,13 +714,14 @@ int meter_read(double *audio, size_t n) {
     QueryPerformanceCounter(&started);
     selectMeters();
 
-    // Transparent pixels don't receive mouse messages, so also check the
-    // cursor against the client rectangle when color keying is enabled.
-    if (opt.clear && !locked) {
+    // A custom caption alternates between client and non-client tracking.
+    // Check the actual position, including transparent pixels, before painting.
+    if (!locked) {
         POINT p;
         RECT r;
         if (GetCursorPos(&p) && ScreenToClient(window, &p) && GetClientRect(window, &r)) {
             int inside = PtInRect(&r, p);
+            if (!inside) snapGrid = 0;
             if (showHandle != inside) {
                 showHandle = inside;
                 repaint = 1;
@@ -746,7 +808,7 @@ void meter_draw(const double *db, size_t n, int fresh) {
     if (fresh || (!silent && !paused && received)) {
         int holdMs = showing(WAVEFORM) ? 5400 : 410;
         if (showing(SPECTROGRAM)) holdMs = max(holdMs, 640 * style.heatSpeed + 120);
-        if (opt.meters)
+        if (showing(LEVELS))
             holdMs = max(holdMs, max(style.rmsTime, dynamics.peakMs) + 120000 / dynamics.decayDb + 120);
         tail = GetTickCount64() + holdMs;
     }
@@ -786,10 +848,9 @@ void meter_draw(const double *db, size_t n, int fresh) {
         ScreenToClient(window, &mouse);
     }
     hover = action(mouse.x, mouse.y, w);
-    int graphWidth = w;
     int graph = h;
     int showInfo = expanded && meterCount == 1 && mode == SPECTRUM && opt.info;
-    int l = locked ? 0 : px(6), r = graphWidth - l;
+    int l = locked ? 0 : px(6), r = w - l;
     int t = locked ? 0 : px(6);
     int b = graph - t, width = r - l, height = b - t;
     char s[128];
@@ -798,7 +859,10 @@ void meter_draw(const double *db, size_t n, int fresh) {
     if (rate && !paused) displayRate = rate;
     if (!displayRate) displayRate = 48000;
     if (fresh && showing(WAVEFORM)) stampFrequency(&audioHistory, dominantHz(db, n, displayRate));
-    updateLiveLevel(display.live ? averagePeak(&audioHistory) : 0);
+    double recent = display.live || showing(LEVELS) ? averagePeak(&audioHistory) : 0;
+    frameTime = clockMs();
+    updateLiveLevel(display.live ? recent : 0);
+    updateLevelFocus(recent);
     double lo = opt.low, hi = opt.high, ratio = hi / lo;
     if (showInfo) {
         topDb = -120;
@@ -834,8 +898,7 @@ void meter_draw(const double *db, size_t n, int fresh) {
     paintMedia(dc, l, t, width, height);
     COLORREF grid = opt.light ? RGB(228, 232, 239) : RGB(29, 29, 29);
     GdiFlush();
-    frameTime = clockMs();
-    arrange(graphWidth, h);
+    arrange(w, h);
     for (int idx = 0; idx < meterCount; idx++) {
         RECT cell = panes[idx];
         int x = cell.left, y = cell.top, x2 = cell.right, y2 = cell.bottom;
@@ -915,9 +978,33 @@ void meter_draw(const double *db, size_t n, int fresh) {
                dc, visible.left, visible.top, SRCCOPY);
     SelectObject(dc, GetStockObject(SYSTEM_FONT));
     ReleaseDC(window, screen);
+    if (modalFrame) return;
     if (paused && !panelMoving && !repaint)
         waitFrame(60);
     else
         pace();
+}
+// Win32 dispatches move/resize and popup menus inside DefWindowProc.
+// Reuse the same Blood transform with independent scratch space on this thread.
+#ifndef COMPACT_UI_TEST
+extern void meter_analyze(const double *, size_t, const double *, size_t, double *, size_t, double *, size_t,
+                          double *, size_t);
+#endif
+static void pumpModalAudio(void) {
+#ifndef COMPACT_UI_TEST
+    enum { N = 8192 };
+    static double hann[N], re[N], im[N], db[N / 2];
+    if (!ring || traceFrames != N || paused || IsIconic(window) || quit) return;
+    modalFrame = 1;
+    if (!hann[1])
+        for (int i = 0; i < N; i++)
+            hann[i] = .5 - .5 * cos(6.283185307179586 * i / N);
+    pollAudio(2 * N);
+    memcpy(trace, ring + cursor, (2 * N - cursor) * sizeof(double));
+    memcpy(trace + 2 * N - cursor, ring, cursor * sizeof(double));
+    meter_analyze(hann, N, trace, 2 * N, re, N, im, N, db, N / 2);
+    meter_draw(db, N / 2, rate);
+    modalFrame = 0;
+#endif
 }
 #include "settings.h"

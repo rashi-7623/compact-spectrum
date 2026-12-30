@@ -1,11 +1,30 @@
 // A single hover strip leaves every control one click away.
-static const int tools[] = {QUICK_SETTINGS, 2, QUICK_DESKTOP, QUICK_FIT, QUICK_LAYOUT, 3};
+static const int tools[] = {QUICK_SETTINGS, 2, QUICK_DESKTOP, QUICK_FIT, QUICK_LAYOUT, 3, QUICK_SNAP};
+static int narrowStrip;
+static int toolAt(int i) { return narrowStrip && i == 4 ? QUICK_SNAP : tools[i]; }
 static int action(int x, int y, int w) {
-    if (locked || y < px(5) || y >= px(37)) return -1;
-    if (x >= w - px(64)) return x > w - px(35) ? 0 : 1;
-    for (int i = 0; i < 6; i++)
-        if (x >= px(7 + i * 30) && x < px(37 + i * 30)) return tools[i];
+    if (locked) return -1;
+    if (snapGrid && x >= px(8) && x < px(140) && y >= px(6) && y < px(96)) {
+        int col = min(2, (x - px(8)) * 3 / px(132));
+        int row = min(2, (y - px(6)) * 3 / px(90));
+        return QUICK_ZONE + row * 3 + col;
+    }
+    if (y < px(5) || y >= px(37)) return -1;
+    if (x >= w - px(93)) return x > w - px(35) ? 0 : x > w - px(64) ? QUICK_MAX : 1;
+    narrowStrip = w < px(320);
+    for (int i = 0; i < (narrowStrip ? 5 : 7); i++)
+        if (x >= px(7 + i * 30) && x < px(37 + i * 30)) return toolAt(i);
     return -1;
+}
+// The same miniature monitor represents a target in both windows.
+static void zoneIcon(int x, int y, int j, int u, COLORREF ink) {
+    int w = u * 3, h = u * 2, line = max(1, u / 3);
+    POINT border[] = {{x - w, y - h}, {x + w, y - h}, {x + w, y + h}, {x - w, y + h}, {x - w, y - h}};
+    stroke(border, 5, ink, line);
+    int col = j % 3, row = j / 3;
+    int a = col == 1 && j != 4 ? 4 * u : 2 * u;
+    int b = row == 1 && j != 4 ? 2 * u : u;
+    box(x + (col - 1) * u - a / 2, y + (row - 1) * u - b / 2, a, b, ink);
 }
 // Vector paths in logical pixels. No icon font or platform glyphs.
 static void quickIcon(int x, int y, int id, COLORREF fg) {
@@ -16,6 +35,28 @@ static void quickIcon(int x, int y, int id, COLORREF fg) {
                                     {-8, 6, -3, -4, 0, 2, 4, -7, 8, 6},
                                     {-4, -6, 6, 0, -4, 6, -4, -6}};
     int weight = px(2);
+    if (id == QUICK_SNAP) {
+        zoneIcon(x, y, 0, px(3), fg);
+        return;
+    }
+    if (id == QUICK_MAX) {
+        int r = px(5), d = IsZoomed(window) ? px(2) : 0;
+        if (d) {
+            POINT back[] = {{x - r + d, y - r + d},
+                            {x - r + d, y - r - d},
+                            {x + r + d, y - r - d},
+                            {x + r + d, y + r - d},
+                            {x + r - d, y + r - d}};
+            stroke(back, 5, fg, weight);
+        }
+        POINT front[] = {{x - r - d, y - r + d},
+                         {x + r - d, y - r + d},
+                         {x + r - d, y + r + d},
+                         {x - r - d, y + r + d},
+                         {x - r - d, y - r + d}};
+        stroke(front, 5, fg, weight);
+        return;
+    }
     if (id >= QUICK_DESKTOP) {
         int r = px(7), d = px(5);
         if (id == QUICK_FIT) {
@@ -65,15 +106,29 @@ static void quickIcon(int x, int y, int id, COLORREF fg) {
 static void drawStrip(int w, int corner) {
     int y = px(21);
     if (corner) {
-        for (int i = 0; i < 2; i++) {
+        pill(w - px(93), px(6), px(87), px(30), BG);
+        for (int i = 0; i < 3; i++) {
             int x = w - px(20 + i * 29);
-            quickIcon(x, y + px(1), i, opt.light ? RGB(255, 255, 255) : RGB(0, 0, 0));
-            quickIcon(x, y, i, hover == i ? (i ? WHITE : RGB(255, 90, 90)) : DIM);
+            int id = i == 1 ? QUICK_MAX : i == 2 ? 1 : 0;
+            quickIcon(x, y, id, hover == id ? (id ? WHITE : RGB(255, 90, 90)) : DIM);
         }
         return;
     }
     COLORREF bg = opt.light ? RGB(244, 244, 244) : RGB(29, 29, 29);
-    pill(px(7), px(6), px(180), px(30), bg);
+    if (snapGrid) {
+        pill(px(6), px(5), px(136), px(93), bg);
+        for (int j = 0; j < 9; j++) {
+            int cx = px(30 + 44 * (j % 3)), cy = px(21 + 30 * (j / 3));
+            if (hover == QUICK_ZONE + j) pill(cx - px(19), cy - px(13), px(38), px(26), BG);
+            zoneIcon(cx, cy, j, px(3), dock.anchor == anchors[j] ? GREEN : WHITE);
+        }
+        if (hover >= QUICK_ZONE) {
+            pill(px(146), px(41), px(110), px(24), bg);
+            centeredText(px(201), px(53), ui, WHITE, anchorNames[anchors[hover - QUICK_ZONE]], TA_CENTER);
+        }
+        return;
+    }
+    pill(px(7), px(6), px(narrowStrip ? 150 : 210), px(30), bg);
     const char *hints[] = {"Close",
                            "Minimize",
                            pin ? "Unpin" : "Always on top",
@@ -85,9 +140,11 @@ static void drawStrip(int w, int corner) {
                            "Fit monitor width",
                            layout.shape == TILES    ? "Arrange in a row"
                            : layout.shape == ACROSS ? "Stack vertically"
-                                                    : "Arrange in a grid"};
-    for (int i = 0; i < 6; i++) {
-        int id = tools[i];
+                                                    : "Arrange in a grid",
+                           "Maximize",
+                           "Snap to screen"};
+    for (int i = 0; i < (narrowStrip ? 5 : 7); i++) {
+        int id = toolAt(i);
         int x = px(22 + 30 * i);
         COLORREF ink = (id == 2 && pin) || (id == 3 && paused) ? GREEN : WHITE;
         if (hover == id)
@@ -101,7 +158,7 @@ static void drawStrip(int w, int corner) {
     }
 }
 static void overlay(UiLayer *layer, int w, int h, int corner) {
-    int width = px(corner ? 86 : 300), height = px(corner ? 43 : 84);
+    int width = min(w, px(corner ? 96 : 300)), height = px(corner ? 43 : 100);
     int x = corner ? w - width : 0, y = 0;
     height = min(h, height);
     HDC dest = dc;
@@ -123,6 +180,7 @@ static void overlay(UiLayer *layer, int w, int h, int corner) {
 static void drawToolbar(int w, int h) {
     if (locked) return;
     if (!expanded && !showHandle) return;
+    narrowStrip = w < px(320);
     overlay(&barLayer, w, h, 0);
     overlay(&cornerLayer, w, h, 1);
 }

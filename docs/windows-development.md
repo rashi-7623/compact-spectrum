@@ -20,7 +20,7 @@ git diff --check
 ## Implemented behavior
 
 - Hover or press Tab for one toolbar. Drag the top area to move, the graph body to swap panes and dividers to resize. Opening the toolbar leaves the grid and window bounds alone.
-- Press S for Settings. Meters separates visibility switches from detail pages. Layout owns the shared grid. Scale applies to all seven meters. Appearance, Placement and Presets have separate pages. Navigation and hover or focus help remain visible while overflowing content scrolls. Use the wheel, scrollbar, Page Up/Down or Home/End.
+- Press S for Settings. Meters separates visibility switches from detail pages. Layout owns the shared grid. Scale applies to all eight meters. Appearance, Placement and Presets have separate pages. Navigation and hover or focus help remain visible while overflowing content scrolls. Use the wheel, scrollbar, Page Up/Down or Home/End.
 - Placement lets you choose a display and one of four edges or four corners within its work area. Top and bottom span the width. Left and right span the height. Free restores free placement. Dragging the top area also releases a snap. F fits width. Desktop mode remains separate. D, the tray menu and Ctrl+Alt+M provide ways back.
 - New profiles use Ember, Fixed and Linear waveform amplitude. Trace gain at 100% matches the previous 1000%. For dB displays 100% adds 0 dB.
 - Live averages the stronger channel peak in each 5 ms block in dB over 800 ms by default. It ignores silence and applies three stages of smoothing within the selected limits. Averaging ranges from 100 to 3000 ms. Response defaults to 1200 ms. A soft knee keeps transient peaks visible on the Live waveform. Playback and raw measurements are unchanged.
@@ -29,6 +29,10 @@ git diff --check
 ## Verification and next checks
 
 The native tests cover audio history, meter rendering, a brief full-scale transient, peak frequency and color history, gain calibration, rise and decay. The UI smoke test exercised all eight positions on two displays, Free, top and center drag targets, Live, sidebar navigation, wheel input over a numeric editor, keyboard scrolling, the picker and a short simulated 150% viewport. The running Windows build was also checked with desktop audio and existing presets.
+
+The main window delegates caption dragging to Windows. During system moves, sizing and menus, a timer drains loopback capture and invokes the same Blood FFT with separate buffers. The native Windows build was exercised with top-edge Snap Layouts, maximize, restore, the hover flyout, the right-click menu, desktop recovery, slot 12 save/load and a narrow stereo pair moved to the left. UI tests cover pane ordering and divider drags at 100%, 150% and 200% logical scale. The standalone C UI test omits the Blood modal callback.
+
+Presets > Stream places Waveform (Tone), RMS & Peak and Long trace in a row. The latter uses signed sample extrema over up to 8192 frames. Workspace and PresetWorkspace records carry per-meter color stops, extra dividers, response sensitivity and trace settings. Stored mode IDs 0–6 are unchanged. Legacy 300 ms / -72 dB layouts start at 35 ms and the previous default peak window in the active profile moves to 10 ms. Compare Sensitivity 100% with 320% using quiet and limited music before further tuning.
 
 Next, verify physical mixed-DPI transitions, unplug and reconnect, taskbar work-area changes and restarting while snapped. Recheck desktop recovery, pinning and transparent strips after each placement change. Exercise a precision touchpad and keyboard focus on short displays. Compare Live on sustained quiet passages and abrupt music transitions against Fixed before changing the defaults again.
 

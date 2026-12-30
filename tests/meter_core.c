@@ -239,6 +239,33 @@ int main(void) {
     activePaint = MODE_COUNT;
     assert(levelPosition(-6) - levelPosition(-12) > .15);
     assert(levelPosition(-72) == 0 && levelPosition(0) == 1);
+    frameTime += 1000;
+    updateLevelFocus(.01);
+    assert(levelPosition(-40) - levelPosition(-46) > .15);
+    work.sensitivity = 100;
+    assert(fabs(levelPosition(-36) - .5) < 1e-6);
+    work.sensitivity = 320;
+    frameTime += 1000;
+    updateLevelFocus(0);
+    for (int i = 0; i < 2; i++) {
+        double hz = i ? 6000 : 200;
+        historyReset(&audioHistory, 48000);
+        for (int k = 0; k < 480; k++) {
+            double value = .1 * sin(6.283185307179586 * hz * k / 48000);
+            historySample(&audioHistory, (double[]){value, -value});
+        }
+        assert(fabs(brightness(audioHistory.blocks + 1, 48000) - hz) < .01);
+    }
+    plot.captions = 0;
+    drawLevels(0, 0, 32, 90, 0, (double[]){1, 1}, (double[]){.1, .1});
+    assert(!plot.captions);
+    work.paint[LEVELS] = (Paint){CUSTOM, 0, {0x112233, 0x123abc, 0x445566}};
+    activePaint = LEVELS;
+    assert(color(0) == 0x112233 && color(1) == 0x445566);
+    activePaint = WAVEFORM;
+    assert(color(1) == 0xffffff);
+    activePaint = MODE_COUNT;
+    work = INITIAL_WORKSPACE;
     assert(validLayout(layout));
     assert(!validLayout((Arrangement){.shape = DOWN + 1}));
     assert(!validLayout((Arrangement){.columns = {1001}}));

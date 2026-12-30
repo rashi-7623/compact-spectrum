@@ -29,6 +29,15 @@ static void changeMode(int m) {
     changed();
     if (panel) InvalidateRect(panel, NULL, FALSE);
 }
+static void shortcutMode(int id) {
+    if (id != LEVELS) {
+        changeMode(id);
+        return;
+    }
+    flipMeter(LEVELS);
+    changed();
+    if (panel) InvalidateRect(panel, NULL, FALSE);
+}
 // Read the desktop through Explorer's public folder-view interface. Coordinates
 // are relative to the shell view, which may span negative monitor coordinates.
 static BOOL CALLBACK findDesktopList(HWND host, LPARAM target) {
@@ -246,7 +255,7 @@ static void setLock(int value) {
     if (value == locked) return;
     covered = 0;
     if (value) {
-        if (IsIconic(window)) ShowWindow(window, SW_RESTORE);
+        if (IsIconic(window) || IsZoomed(window)) ShowWindow(window, SW_RESTORE);
         GetWindowRect(window, &savedRect);
         locked = 1;
         expanded = 0;
@@ -263,8 +272,7 @@ static void setLock(int value) {
         hotkeyRegistered = 0;
         SetWindowRgn(window, NULL, TRUE);
         clearDesktopRegions();
-        SetWindowLongPtrW(window, GWL_STYLE,
-                          WS_POPUP | WS_VISIBLE | WS_THICKFRAME | WS_MINIMIZEBOX | WS_SYSMENU);
+        SetWindowLongPtrW(window, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_VISIBLE);
         SetWindowLongPtrW(window, GWL_EXSTYLE, WS_EX_LAYERED | WS_EX_APPWINDOW);
         int w = opt.width, h = opt.height;
         SetWindowPos(window, pin ? HWND_TOPMOST : HWND_NOTOPMOST, savedRect.left, savedRect.top,
@@ -289,7 +297,7 @@ static void trayMenu(void) {
     AppendMenuA(menu, MF_STRING, 2, locked ? "Unlock desktop" : "Lock to desktop");
     AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
     for (int i = 0; i < MODE_COUNT; i++)
-        AppendMenuA(menu, MF_STRING | (((int)mode == i) ? MF_CHECKED : 0), 10 + i,
+        AppendMenuA(menu, MF_STRING | ((i == LEVELS ? opt.meters : (int)mode == i) ? MF_CHECKED : 0), 10 + i,
                     i == LEVELS ? "RMS && Peak" : modes[i]);
     AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
     AppendMenuA(menu, MF_STRING, 3, "Exit");
@@ -300,5 +308,5 @@ static void trayMenu(void) {
     if (k == 1) openPanel();
     if (k == 2) setLock(!locked);
     if (k == 3) DestroyWindow(window);
-    if (k >= 10 && k < 10 + MODE_COUNT) changeMode(k - 10);
+    if (k >= 10 && k < 10 + MODE_COUNT) shortcutMode(k - 10);
 }

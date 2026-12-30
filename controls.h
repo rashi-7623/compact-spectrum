@@ -105,8 +105,11 @@ static Row desktopRows[] = {ACTION("Placement", PLACE),
                             SWITCH("Protect icons", style.iconSafe),
                             SL("Screen inset", style.desktopMargin, 0, 100, " px"),
                             {0}};
-static Row presetRows[] = {
-    ACTION("Quick setup", SCENE), ACTION("My presets", SLOTS), ACTION("Stream", STREAM), ACTION("Start at sign-in", LOGIN), {0}};
+static Row presetRows[] = {ACTION("Quick setup", SCENE),
+                           ACTION("My presets", SLOTS),
+                           ACTION("Stream", STREAM),
+                           ACTION("Start at sign-in", LOGIN),
+                           {0}};
 static Row *rowsFor(int section, int desktop) {
     switch (section) {
     case LAYOUT:

@@ -46,13 +46,15 @@ If the graph stays flat, check that the player is using the system default outpu
 
 **5** toggles the RMS and peak meter at the right edge. **Tab** toggles the toolbar. **S** opens settings on Windows or the meter menu on Linux.
 
-**Windows development build** · Hover over the graph for settings, pin, desktop placement, fit to width, layout and freeze. Drag the top edge to move the window, a graph to swap positions or a divider to resize. **F** fits the monitor width. **L** cycles grid, row and column. Up to six graphs can share the window, with RMS and peak levels along the right edge.
+**Windows development build** · Hover over the graph for settings, pin, desktop placement, fit to width, layout and freeze. Drag the top edge to move the window, a graph to swap positions or a divider to resize. **F** fits the monitor width. **L** cycles grid, row and column. Up to eight meters can share the window. Right-click a meter to choose a palette, reverse it or edit three colors. Choose Shared to follow Appearance. Drag the top area to the screen edge for Windows Snap. The monitor icon opens a separate grid of eight placements with Free in the center.
 
 In **Meters**, use a switch to show a meter or select its name for advanced controls. **Layout** controls the grid and pane arrangement. **Placement** lets you pick a monitor, dock to an edge, move to a corner or return to **Free**. Dragging from the top releases a snapped window.
 
 **Scale** applies to all meters. Fixed gain at 100% matches 1000% in earlier builds. Live follows the average of recent stereo peaks. Increase **Averaging** to ignore short jumps or **Response** for a more gradual adjustment. Live changes the displayed range, so use Fixed for calibrated comparisons.
 
-**Waveform → Color by → Peak Hz** uses the strongest frequency at each point in time. This can be a harmonic. **RMS & Peak** has separate averaging and peak windows, rise and decay controls, and **Dynamic color** for level-dependent bars.
+**Presets → Stream** places a rainbow waveform, slim stereo bars and a long sample trace side by side. Save your current layout in one of 12 slots first if you want to switch back. **8** selects Long trace. Its time span is limited by the most recent 8192 stereo frames. Tone colors each 5 ms block by its brightness. Right-click the waveform and choose **White bass / violet highs** for the Frost palette.
+
+**Waveform → Color by → Peak Hz** uses the strongest frequency at each point in time. This can be a harmonic. **RMS & Peak** has separate averaging and peak windows, rise and decay controls, and **Dynamic color** for level-dependent bars. Sensitivity at 100% keeps a linear dB scale. Higher settings accentuate changes around recent music levels. For a fast starting point, right-click the bars and choose Fast response.
 
 **D** switches to desktop mode. Hover over an exposed part of the desktop for window, settings and close controls. **Ctrl + Alt + M** or the tray menu returns to window mode.
 

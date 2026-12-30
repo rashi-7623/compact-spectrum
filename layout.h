@@ -34,9 +34,8 @@ static void arrange(int w, int h) {
         int low = (count - 1) * gap;
         edge = max(low, min(w - gap, edge));
         int hit = px(5);
-        dividers[dividerCount++] = (Divider){&work.rail, 0, w, low, w-gap,
-                                              {edge-hit,0,edge+hit,h}};
-        panes[--count] = (RECT){edge,0,w,h};
+        dividers[dividerCount++] = (Divider){&work.rail, 0, w, low, w - gap, {edge - hit, 0, edge + hit, h}};
+        panes[--count] = (RECT){edge, 0, w, h};
         w = edge;
     }
     int rows = across ? 1 : down ? count : (count + 1) / 2;
@@ -57,6 +56,33 @@ static void arrange(int w, int h) {
         }
         y = bottom;
     }
+}
+// In a row, take the stereo pair's width along when it changes places.
+// A trailing strip uses a separate fraction so old divider records still fit.
+static void swapPanes(int a, int b) {
+    int tmp = meterList[a];
+    meterList[a] = meterList[b];
+    meterList[b] = tmp;
+    if (layout.shape == ACROSS && (tmp == LEVELS || meterList[a] == LEVELS)) {
+        int widths[MAX_PANES], total = 0;
+        for (int i = 0; i < meterCount; i++) {
+            RECT cell = panes[i == a ? b : i == b ? a : i];
+            widths[i] = cell.right - cell.left;
+            total += widths[i];
+        }
+        int count = meterCount;
+        if (meterList[count - 1] == LEVELS) {
+            int edge = total - widths[--count];
+            work.rail = MulDiv(edge, 1000, total);
+            total = edge;
+        }
+        int x = 0;
+        for (int i = 0; i < count - 1; i++) {
+            x += widths[i];
+            *linearSplit(0, i) = MulDiv(x, 1000, total);
+        }
+    }
+    commitOrder();
 }
 static int paneAt(POINT p) {
     for (int i = 0; i < meterCount; i++)
@@ -83,8 +109,7 @@ static void moveDivider(POINT p) {
         Divider other = dividers[i];
         if (d.axis == other.axis && (d.axis || d.strip.top == other.strip.top)) {
             int count = d.axis ? (layout.shape == DOWN ? meterCount : (meterCount + 1) / 2) : meterCount;
-            d.upper =
-                MulDiv(*other.position, d.size, 1000) - min(px(d.axis ? 36 : 40), d.size / (count + 1));
+            d.upper = MulDiv(*other.position, d.size, 1000) - min(px(d.axis ? 36 : 40), d.size / (count + 1));
             break;
         }
     }
@@ -93,6 +118,7 @@ static void moveDivider(POINT p) {
 }
 static void fitMonitor(void) {
     if (locked) return;
+    if (IsZoomed(window)) ShowWindow(window, SW_RESTORE);
     releaseDock();
     MONITORINFO mi = {sizeof mi};
     RECT r;

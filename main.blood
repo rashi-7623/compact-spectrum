@@ -19,7 +19,8 @@ priv fn hann() -> Vec<f64> {
 
 // Pack L + iR into a single radix-2 transform. Sum mirrored powers
 // to obtain stereo mean square without cancelling out-of-phase signals.
-priv fn analyze(window: [f64], audio: [f64], mut re: [f64], mut im: [f64], mut db: [f64]) {
+@export("meter_analyze")
+pub fn analyze(window: [f64], audio: [f64], mut re: [f64], mut im: [f64], mut db: [f64]) {
     let j: u64 = 0
     for i in 0..N {
         let win = window[i]

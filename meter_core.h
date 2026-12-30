@@ -18,8 +18,8 @@ static AudioHistory audioHistory;
 #define WHITE (opt.light ? rgb8(26, 32, 44) : rgb8(239, 241, 246))
 #define DIM (opt.light ? rgb8(81, 91, 110) : rgb8(155, 161, 176))
 // Stops are authored in sRGB. Convert to COLORREF only while baking each ramp.
-static const char *paintNames[] = {"Shared", "Signal", "Ice", "Fire", "Mono", "Custom",
-                                    "Ember", "Rainbow", "Frost", "Ink"};
+static const char *paintNames[] = {"Shared", "Signal", "Ice",     "Fire",  "Mono",
+                                   "Custom", "Ember",  "Rainbow", "Frost", "Ink"};
 static int activePaint = MODE_COUNT;
 static int paletteId(void) {
     int local = activePaint < MODE_COUNT ? work.paint[activePaint].palette : SHARED;
@@ -33,22 +33,21 @@ static unsigned mixStops(unsigned a, unsigned b, double f) {
 }
 static unsigned sampleStop(int id, double t, const Paint *paint) {
     static const unsigned ramps[][7] = {
-        [SIGNAL] = {0x16df94,0x5fe897,0x97ec87,0xe5f275,0xffca62,0xff8858,0xff365e},
-        [ICE] = {0x5345af,0x536ae8,0x398ffe,0x20baff,0x32dedd,0x87f6ec,0xe6ffff},
-        [FIRE] = {0x962669,0xcf295c,0xf34945,0xff752d,0xffac37,0xffda75,0xfff5cc},
-        [RAINBOW] = {0xff454f,0xffba57,0x67ed9e,0x34e2ff,0x5482ff,0xbd65fe,0xff72bc},
-        [FROST] = {0xffffff,0xf8f3ff,0xeabaff,0xc483f5,0x9564e9,0x6855db,0x5140be}
-    };
+        [SIGNAL] = {0x16df94, 0x5fe897, 0x97ec87, 0xe5f275, 0xffca62, 0xff8858, 0xff365e},
+        [ICE] = {0x5345af, 0x536ae8, 0x398ffe, 0x20baff, 0x32dedd, 0x87f6ec, 0xe6ffff},
+        [FIRE] = {0x962669, 0xcf295c, 0xf34945, 0xff752d, 0xffac37, 0xffda75, 0xfff5cc},
+        [RAINBOW] = {0xff454f, 0xffba57, 0x67ed9e, 0x34e2ff, 0x5482ff, 0xbd65fe, 0xff72bc},
+        [FROST] = {0xffffff, 0xf8f3ff, 0xeabaff, 0xc483f5, 0x9564e9, 0x6855db, 0x5140be}};
     if (id == EMBER) return ember(t);
     if (id == MONO) return WHITE;
     if (id == INK) return rgb8(18, 20, 31);
     if (id == CUSTOM) {
         if (paint->palette == SHARED) return vivid(t, opt.start, style.mid, opt.end, style.useMid);
         int j = t >= .5;
-        return mixStops(paint->stops[j], paint->stops[j+1], t * 2 - j);
+        return mixStops(paint->stops[j], paint->stops[j + 1], t * 2 - j);
     }
     int j = min(5, (int)(t * 6));
-    return pixelValue(mixStops(ramps[id][j], ramps[id][j+1], t * 6 - j));
+    return pixelValue(mixStops(ramps[id][j], ramps[id][j + 1], t * 6 - j));
 }
 static uint32_t color(double t) {
     typedef struct {
@@ -61,8 +60,8 @@ static uint32_t color(double t) {
     const Paint *p = activePaint == MODE_COUNT ? &shared : &work.paint[activePaint];
     int id = paletteId();
     Ramp *v = cache + activePaint;
-    if (v->id != id || v->a != opt.start || v->b != opt.end || v->m != style.mid ||
-        v->mid != style.useMid || v->light != opt.light || memcmp(&v->paint, p, sizeof *p)) {
+    if (v->id != id || v->a != opt.start || v->b != opt.end || v->m != style.mid || v->mid != style.useMid ||
+        v->light != opt.light || memcmp(&v->paint, p, sizeof *p)) {
         v->id = id;
         v->light = opt.light;
         v->a = opt.start;

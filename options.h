@@ -3,7 +3,7 @@
 // Stored mode IDs are part of settings.ini. Append new IDs, never reorder.
 typedef enum { SPECTRUM, WAVEFORM, SPECTROGRAM, STEREO, LEVELS, SCOPE, VU, LONG_TRACE, MODE_COUNT } MeterMode;
 static const char *modes[MODE_COUNT] = {"Spectrum",   "Waveform",     "Spectrogram", "Stereo scope",
-                                        "RMS & Peak", "Oscilloscope", "VU meter", "Long trace"};
+                                        "RMS & Peak", "Oscilloscope", "VU meter",    "Long trace"};
 static MeterMode mode;
 typedef struct {
     int light, palette, opacity, clear, low, high, floor, ceil, gate, spacing, release;
@@ -40,22 +40,30 @@ typedef struct {
     int tail[2], horizontal[2], vertical[2], column, row, rail;
     int sensitivity, traceMs, traceGain, traceChannel, traceFill;
 } Workspace;
-#define INITIAL_WORKSPACE ((Workspace){.paint = {[WAVEFORM] = {FROST}, [LONG_TRACE] = {MONO}}, \
-    .sensitivity = 320, .traceMs = 150, .traceGain = 100, .traceChannel = 0, .traceFill = 1})
+#define INITIAL_WORKSPACE                                                                                    \
+    ((Workspace){.paint = {[WAVEFORM] = {FROST}, [LONG_TRACE] = {MONO}},                                     \
+                 .sensitivity = 320,                                                                         \
+                 .traceMs = 150,                                                                             \
+                 .traceGain = 100,                                                                           \
+                 .traceChannel = 0,                                                                          \
+                 .traceFill = 1})
 static Workspace work = INITIAL_WORKSPACE;
 static int validWorkspace(Workspace v) {
     for (int i = 0; i < MODE_COUNT; i++)
         if ((unsigned)v.paint[i].palette >= PAINT_COUNT || (unsigned)v.paint[i].reverse > 1) return 0;
     for (int i = 0; i < 2; i++)
         if ((unsigned)v.tail[i] > MODE_COUNT || (unsigned)v.horizontal[i] > 1000 ||
-            (unsigned)v.vertical[i] > 1000) return 0;
+            (unsigned)v.vertical[i] > 1000)
+            return 0;
     return (unsigned)v.row <= 1000 && (unsigned)v.column <= 1000 && (unsigned)v.rail <= 1000 &&
            v.sensitivity >= 100 && v.sensitivity <= 600 && v.traceMs >= 10 && v.traceMs <= 180 &&
            v.traceGain >= 10 && v.traceGain <= 500 && (unsigned)v.traceChannel <= 3 &&
            (unsigned)v.traceFill <= 1;
 }
 static int meterList[MAX_PANES], meterCount;
-static int *extraSlot(int n) { return n < 3 ? &options.extra[n] : n < 5 ? &layout.tail[n - 3] : &work.tail[n - 5]; }
+static int *extraSlot(int n) {
+    return n < 3 ? &options.extra[n] : n < 5 ? &layout.tail[n - 3] : &work.tail[n - 5];
+}
 static void equalize(void) {
     work.rail = work.column = work.row = 0;
     memset(work.horizontal, 0, sizeof work.horizontal);
@@ -77,10 +85,7 @@ static int validLayout(Arrangement v) {
 // Upgrade the former fixed side strip once. Keep explicitly tuned settings.
 static void legacyWorkspace(void) {
     work = INITIAL_WORKSPACE;
-    if (style.rmsTime == 300 && style.rmsFloor == -72) {
-        style.rmsTime = 35;
-
-    }
+    if (style.rmsTime == 300 && style.rmsFloor == -72) style.rmsTime = automatic.rmsTime;
 }
 static void selectMeters(void) {
     meterCount = 1;
@@ -95,7 +100,8 @@ static void selectMeters(void) {
         if (j == meterCount) meterList[meterCount++] = id;
     }
     if (opt.meters && meterCount < MAX_PANES) {
-        for (int i = 0; i < meterCount; i++) if (meterList[i] == LEVELS) return;
+        for (int i = 0; i < meterCount; i++)
+            if (meterList[i] == LEVELS) return;
         meterList[meterCount++] = LEVELS;
     }
 }
