@@ -576,9 +576,13 @@ static void meterMenu(int id, HWND owner) {
     if (owner == panel) KillTimer(window, 42);
     DestroyMenu(menu);
     if (!cmd) return;
-    if (cmd == 1) {
-        if (owner == window) openPanel();
+    if (cmd == 1 || (cmd >= 30 && cmd <= 32)) {
+        if (!panel || !IsWindowVisible(panel)) openPanel();
+        if (!panel) return;
+        SetForegroundWindow(panel);
+        if (picking) return;
         openPage(TUNE, id);
+        if (cmd != 1) pickerBegin(id, cmd - 30);
         return;
     }
     if (cmd >= 10 && cmd < 10 + PAINT_COUNT) p->palette = cmd - 10;
@@ -598,28 +602,6 @@ static void meterMenu(int id, HWND owner) {
     }
     if (cmd == 6) equalize();
     if (cmd == 7) flipMeter(id);
-    if (cmd >= 30 && cmd <= 32) {
-        static COLORREF recent[16];
-        Paint edited = *p;
-        if (p->palette != CUSTOM) {
-            activePaint = id;
-            for (int i = 0; i < 3; i++)
-                edited.stops[i] = sampleStop(paletteId(), i * .5, p);
-            activePaint = MODE_COUNT;
-        }
-        CHOOSECOLORW cc = {.lStructSize = sizeof cc,
-                           .hwndOwner = owner,
-                           .lpCustColors = recent,
-                           .rgbResult = edited.stops[cmd - 30],
-                           .Flags = CC_FULLOPEN | CC_RGBINIT};
-        SetTimer(window, 42, 16, NULL);
-        BOOL accepted = ChooseColorW(&cc);
-        KillTimer(window, 42);
-        if (!accepted) return;
-        edited.stops[cmd - 30] = cc.rgbResult;
-        edited.palette = CUSTOM;
-        *p = edited;
-    }
     if (id == SPECTROGRAM && (cmd == 2 || cmd >= 10)) style.heatMap = 1;
     changed();
     if (panel) InvalidateRect(panel, NULL, FALSE);

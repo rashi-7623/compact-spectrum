@@ -2,7 +2,7 @@
 static int picking;
 static struct {
     COLORREF colors[3];
-    int index, useMid, drag, typing, selectAll;
+    int meter, index, useMid, drag, typing, selectAll;
     double hue, saturation, value;
     char hex[7];
 } picker;
@@ -26,17 +26,28 @@ static void pickerSelect(int index) {
     InvalidateRect(panel, NULL, FALSE);
 }
 
-static void pickerOpen(int index) {
+static void pickerBegin(int meter, int index) {
     picking = 1;
+    picker.meter = meter;
     pickerScroll = 0;
     entrance = (Motion){0, 1, clockMs(), &entrance};
     picker.drag = 0;
+    if (meter != MODE_COUNT) {
+        Paint *p = &work.paint[meter];
+        int id = p->palette ? p->palette : opt.palette + 1;
+        for (int i = 0; i < 3; i++)
+            picker.colors[i] = sampleStop(id, i * .5, p);
+        picker.useMid = picker.colors[1] != vivid(.5, picker.colors[0], 0, picker.colors[2], 0);
+        pickerSelect(index);
+        return;
+    }
     picker.colors[0] = opt.start;
     picker.colors[1] = style.mid;
     picker.colors[2] = opt.end;
     picker.useMid = style.useMid;
     pickerSelect(index);
 }
+static void pickerOpen(int index) { pickerBegin(MODE_COUNT, index); }
 
 static void pickerRelease(void) {
     picker.drag = 0;
@@ -49,7 +60,16 @@ static void pickerClose(int apply) {
     picking = 0;
     slideDirection = -1;
     entrance = (Motion){0, 1, clockMs(), &entrance};
-    if (apply) {
+    if (apply && picker.meter != MODE_COUNT) {
+        Paint *p = &work.paint[picker.meter];
+        p->palette = CUSTOM;
+        for (int i = 0; i < 3; i++) p->stops[i] = picker.colors[i];
+        // Keep the existing three-stop preset format for an automatic midpoint.
+        if (!picker.useMid) p->stops[1] = vivid(.5, p->stops[0], 0, p->stops[2], 0);
+        if (picker.meter == SPECTROGRAM) style.heatMap = 1;
+        resetGraph = 1;
+        refresh();
+    } else if (apply) {
         opt.start = picker.colors[0];
         style.mid = picker.colors[1];
         opt.end = picker.colors[2];
@@ -120,7 +140,7 @@ static void paintPicker(void) {
     COLORREF selected = picker.colors[picker.index];
     COLORREF surfaceColor = opt.light ? RGB(231, 235, 242) : RGB(38, 40, 49);
     box(0, 0, pt(486), pt(505), BG);
-    label(pt(20), pt(20), textFont, WHITE, "Custom palette", 0);
+    label(pt(20), pt(20), textFont, WHITE, picker.meter == MODE_COUNT ? "Custom palette" : modes[picker.meter], 0);
     label(pt(405), pt(20), textFont, DIM, "Midpoint", TA_RIGHT);
     switchControl(7, &picker.useMid, picker.useMid, 29);
     pickerField(54, 18, PALETTE_RAMP);
