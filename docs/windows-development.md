@@ -29,22 +29,22 @@ git diff --check
 
 ## Diagnostic baseline
 
-Run `.\tests\experience.ps1` separately. It compiles the real Windows drawing, help and hit-test code into a temporary executable. It uses synthetic input and a hidden window. It returns 1 for any failed check. Keep the failures visible and compare individual results. Promote resolved cases into the regular suite. Passing the regular suite alone leaves these cases open.
+The UI suite includes `.\tests\experience.ps1`. It can also run separately. It compiles the Windows drawing, help and hit-test code into a temporary executable. The 38 checks use synthetic signals, a hidden client and simulated scales. Any failure returns a nonzero exit code.
 
-On the v0.1.2-alpha source, 5 of 13 checks passed. These include Frost endpoints, frequency versus level/time, vivid shared interpolation, the column fixture and the linear dB midpoint. Eight checks failed. These are regression targets, including a proposed independence check for shared color changes.
+The original v0.1.2-alpha baseline failed eight of thirteen checks. All original scenarios now pass. The extended matrix covers 265 and 800 logical pixels at height 104 and scales of 100%, 150% and 200%.
 
-| Area | Reproduction | Observed | Where to start |
-| --- | --- | --- | --- |
-| Layout and Levels | 800 x 104, three rows, levels first | No draggable center rows in the first pane. Hover takes the constant bar from 23 to 0 pixels. Solo goes from 78 to 57. | `windows.c` caption hit testing and levels inset, `layout.h` |
-| Scale | Fixed at default gain, change only a distant block from 0.1 to 1 | Same column shrinks from 27 to 5 pixels. | `views.h` peak fit in Waveform, check Oscilloscope too |
-| Color | Local custom pink to lime, then shared Rainbow | Local midpoint saturation 0.238 and value 0.659. Shared choice resets Spectrum Level to Frequency even with local colors. | `meter_core.h` sampleStop and mapPalette, `settings.h` local picker still uses ChooseColorW |
-| Settings | Hover Long trace Gain and Fill | Gain describes Spectrogram. Fill gives generic help. | `settings.h` panelHint and `controls.h` |
+| Area | Regression to keep covered |
+| --- | --- |
+| Layout and Levels | First-row drag targets stay reachable. A steady bar keeps its height on hover in a three-row column and solo. |
+| Scale | A distant impulse leaves the same Fixed waveform sample at 27 pixels. Only high tips use the remaining headroom. |
+| Color | Local pink to lime stays vivid. Shared Rainbow preserves local Spectrum mapping. The themed picker edits a draft and preserves the shared palette on apply or cancel. |
+| Settings | Long trace has its own Gain and Fill hints. Arrows cannot apply Stream, reset splits or toggle meter visibility. Use Space to toggle meters. With a background loaded, Right selects Remove and Enter confirms. |
 
-For the next relevant change, first reproduce the disappearing top pane with real pointer input. Confirm the desktop escape path before testing desktop placement. Check the other risks below alongside each change. No interactive fix is implied by this baseline.
+Next, try the narrow layout with a physical pointer, test picker and background removal after restart in a disposable profile, and compare loud passages on Fixed Waveform and Oscilloscope. The scope still fits peaks across its own visible span. Verify desktop escape before desktop placement tests.
 
 ## Current implementation
 
-- Hover or press Tab for one toolbar. Drag the top area to move, the graph body to swap panes and dividers to resize. Check the compact exceptions above.
+- Hover or press Tab for one toolbar. Drag the top area to move, the graph body to swap panes and dividers to resize. Keep the compact cases above covered.
 - Press S for Settings. Meters separates visibility switches from detail pages. Layout owns the shared grid. Scale applies to all eight meters. Appearance, Placement and Presets have separate pages. Navigation and hover or focus help remain visible while overflowing content scrolls. Use the wheel, scrollbar, Page Up/Down or Home/End.
 - Placement lets you choose a display and one of four edges or four corners within its work area. Top and bottom span the width. Left and right span the height. Free restores free placement. Dragging the top area also releases a snap. F fits width. Desktop mode remains separate. D, the tray menu and Ctrl+Alt+M provide ways back.
 - New profiles use Ember, Fixed and Linear waveform amplitude. Trace gain at 100% matches the previous 1000%. For dB displays 100% adds 0 dB.
