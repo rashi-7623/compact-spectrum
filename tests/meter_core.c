@@ -224,11 +224,21 @@ int main(void) {
     options.extra[0] = WAVEFORM + 1;
     options.extra[1] = STEREO + 1;
     opt.meters = 0;
-    assert(migrateLevels() && opt.meters && mode == WAVEFORM);
+    legacyWorkspace();
     selectMeters();
-    assert(meterCount == 2 && showing(STEREO) && !showing(LEVELS));
-    options.extra[1] = LEVELS + 1;
-    assert(migrateLevels() && !migrateLevels());
+    assert(meterCount == 3 && showing(STEREO) && showing(WAVEFORM) && showing(LEVELS));
+    commitOrder();
+    assert(opt.meters && mode == LEVELS);
+    flipMeter(LEVELS);
+    assert(!opt.meters && mode == WAVEFORM);
+    assert(validWorkspace(work));
+    activePaint = WAVEFORM;
+    assert(color(0) == 0xffffff && color(1) == pixelValue(0x5140be));
+    work.paint[WAVEFORM].reverse = 1;
+    assert(color(1) == 0xffffff);
+    activePaint = MODE_COUNT;
+    assert(levelPosition(-6) - levelPosition(-12) > .15);
+    assert(levelPosition(-72) == 0 && levelPosition(0) == 1);
     assert(validLayout(layout));
     assert(!validLayout((Arrangement){.shape = DOWN + 1}));
     assert(!validLayout((Arrangement){.columns = {1001}}));
@@ -239,6 +249,12 @@ int main(void) {
     flipMeter(SPECTRUM);
     flipMeter(VU);
     assert(meterCount == 6);
+    flipMeter(LONG_TRACE);
+    flipMeter(LEVELS);
+    selectMeters();
+    assert(meterCount == 8 && showing(LEVELS) && showing(LONG_TRACE));
+    flipMeter(LONG_TRACE);
+    flipMeter(LEVELS);
     flipMeter(SCOPE);
     assert(meterCount == 5 && mode == STEREO);
     flipMeter(VU);
@@ -311,7 +327,7 @@ int main(void) {
         }
     }
     historySilence(&audioHistory, 18000);
-    puts("OK: portable C11 rendering, 7 meters, L/R isolation, HSV, RGB, frequency, scope, level colors, "
+    puts("OK: portable C11 rendering, 8 meters, L/R isolation, HSV, RGB, frequency, scope, level colors, "
          "background blending and bounded Live gain");
     return 0;
 }

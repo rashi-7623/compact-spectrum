@@ -6,12 +6,13 @@
 #include <string.h>
 enum { BLOCKS_PER_SECOND = 200, HISTORY = 1024, LEVEL_BLOCKS = 60 };
 typedef struct {
-    double low[2], high[2], sq[2], avg[2], cross, hz;
+    double low[2], high[2], sq[2], avg[2], cross, hz, difference;
     unsigned samples;
 } Block;
 typedef struct {
     Block blocks[HISTORY], partial;
     unsigned head, phase, rate;
+    double previous[2];
     uint64_t silenceClock, total, colored;
 } AudioHistory;
 typedef struct {
@@ -34,6 +35,9 @@ static void historySample(AudioHistory *h, const double *v) {
         if (s < a->low[c]) a->low[c] = s;
         if (s > a->high[c]) a->high[c] = s;
         a->sq[c] += s * s;
+        double delta = s - h->previous[c];
+        a->difference += delta * delta;
+        h->previous[c] = s;
         a->avg[c] += fabs(s);
     }
     a->cross += v[0] * v[1];

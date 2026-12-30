@@ -2,11 +2,11 @@
 typedef struct {
     int waveInk, riseMs, decayDb, reactiveBars, peakMs, averageMs;
 } Dynamics;
-enum { BY_FREQUENCY, BY_LEVEL, BY_TIME };
-#define DEFAULT_DYNAMICS ((Dynamics){BY_FREQUENCY, 0, 72, 0, 35, 800})
+enum { BY_FREQUENCY, BY_LEVEL, BY_TIME, BY_BRIGHTNESS };
+#define DEFAULT_DYNAMICS ((Dynamics){BY_FREQUENCY, 0, 156, 0, 10, 800})
 static Dynamics dynamics = DEFAULT_DYNAMICS;
 static int validDynamics(Dynamics d) {
-    return (unsigned)d.waveInk <= BY_TIME && (unsigned)d.riseMs <= 500 && d.decayDb >= 5 &&
+    return (unsigned)d.waveInk <= BY_BRIGHTNESS && (unsigned)d.riseMs <= 500 && d.decayDb >= 5 &&
            d.decayDb <= 240 && (unsigned)d.reactiveBars <= 1 && d.peakMs >= 5 && d.peakMs <= 500 &&
            d.averageMs >= 100 && d.averageMs <= 3000;
 }
@@ -43,11 +43,17 @@ static void stampFrequency(AudioHistory *h, double hz) {
     }
     h->colored = h->total;
 }
+// First-difference energy relative to signal energy tracks brightness in 5 ms.
+// Unlike the strongest FFT bin this also reacts to hats over sustained bass.
+static double brightness(const Block *q, unsigned hz) {
+    double energy = q->sq[0] + q->sq[1];
+    return energy > 1e-14 ? hz * asin(unit(.5 * sqrt(q->difference / energy))) / 3.141592653589793 : 0;
+}
 static uint32_t waveInk(double hz, double level, double position) {
     if (dynamics.waveInk == BY_LEVEL) return levelColor(level);
     if (dynamics.waveInk == BY_TIME) return color(position);
     double pitch = unit(log(fmax(20., hz) / 20.) / log(1000.));
-    return color(.18 + .82 * pitch);
+    return color(pitch);
 }
 
 // Live alters display gain only. Raw readings and the captured samples stay calibrated.

@@ -51,7 +51,8 @@ typedef struct {
 static int slot;
 static const char *presetHelp = "Left / Right: slot    Space: save    Enter: load";
 static const char *presetHint = "Left / Right: slot    Space: save    Enter: load";
-static const WCHAR *slots[] = {L"slot1", L"slot2", L"slot3"};
+static const WCHAR *slots[] = {L"slot1", L"slot2", L"slot3", L"slot4", L"slot5", L"slot6",
+                               L"slot7", L"slot8", L"slot9", L"slot10", L"slot11", L"slot12"};
 static void preset(int save) {
     static Preset p;
     BOOL found = *ini && GetPrivateProfileStructW(L"Presets", slots[slot], &p, sizeof p, ini);
@@ -65,6 +66,7 @@ static void preset(int save) {
         p.primary = mode;
         lstrcpyW(p.path, background);
         if (!*ini || !WritePrivateProfileStructW(L"Presets", slots[slot], &p, sizeof p, ini) ||
+            !WritePrivateProfileStructW(L"PresetWorkspace", slots[slot], &work, sizeof work, ini) ||
             !WritePrivateProfileStructW(L"PresetDynamics", slots[slot], &dynamics, sizeof dynamics, ini) ||
             !WritePrivateProfileStructW(L"PresetLayout", slots[slot], &layout, sizeof layout, ini) ||
             !WritePrivateProfileStructW(L"PresetDisplay", slots[slot], &display, sizeof display, ini) ||
@@ -111,7 +113,8 @@ static void preset(int save) {
                  : (Arrangement){0};
     options = p.options;
     mode = (MeterMode)p.primary;
-    migrateLevels();
+    if (!GetPrivateProfileStructW(L"PresetWorkspace", slots[slot], &work, sizeof work, ini) ||
+        !validWorkspace(work)) legacyWorkspace();
     changeMode(mode);
     presetHint = "Preset loaded.";
     fonts();

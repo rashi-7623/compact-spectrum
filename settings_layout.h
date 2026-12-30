@@ -33,7 +33,12 @@ static void measureSheet(void) {
             r.title = modes[i];
         } else {
             r = rows[i];
-            if (!r.title) break;
+            if (!r.title) {
+                if (tab == TUNE)
+                    sheet.items[sheet.count++] = (PanelItem){{.title = "Palette", .kind = PAINT}, top, 56};
+                if (tab == TUNE) top += 56;
+                break;
+            }
             if (r.value == &display.waveFloor && display.waveLinear) continue;
             if (tab == DISPLAY && !display.live && r.value != &display.live) continue;
             if (r.kind == DEPTH) {

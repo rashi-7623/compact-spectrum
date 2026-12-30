@@ -38,7 +38,7 @@ static void drawWaveform(int l, int t, int w, int h, uint32_t grid) {
                 double loud = fmax(-q.low[c], q.high[c]);
                 if (loud > strongest) {
                     strongest = loud;
-                    hz = q.hz;
+                    hz = dynamics.waveInk == BY_BRIGHTNESS ? brightness(&q, audioHistory.rate) : q.hz;
                 }
                 a = fmin(a, q.low[c]);
                 b = fmax(b, q.high[c]);
@@ -107,7 +107,7 @@ static void drawSpectrogram(int l, int t, int w, int h, const double *db, size_t
         double u = unit((db + 96) / 96);
         double fade = unit(u * 1.55);
         opacity[i] = (unsigned)round(256 * fade * fade * (3 - 2 * fade));
-        uint32_t c = style.heatMap ? spectrumColor(db) : ember(u);
+        uint32_t c = (style.heatMap || work.paint[SPECTROGRAM].palette) ? spectrumColor(db) : ember(u);
         ink[i] = pixelValue(c);
     }
     for (int row = 0; row < h; row++) {
@@ -200,6 +200,9 @@ static void drawStereo(int l, int t, int w, int h, uint32_t grid, const double *
         caption(x, t + h - px(16), 0, DIM, text, CENTER_TEXT);
     }
 }
+static double levelPosition(double db) {
+    return pow(unit(1 - db / style.rmsFloor), work.sensitivity * .01);
+}
 static void drawLevels(int l, int t, int w, int h, uint32_t grid, const double *peak, const double *rms) {
     static double rmsDb[2] = {-120, -120}, markerDb[2] = {-120, -120}, last;
     double dt = fmin(250., fmax(0., frameTime - last));
@@ -207,8 +210,9 @@ static void drawLevels(int l, int t, int w, int h, uint32_t grid, const double *
     last = frameTime;
     // One narrow pair of meters. Heights are measured in dB relative to full scale.
     int step = style.rmsStyle ? 1 : max(3, px(4));
-    int height = max(1, h - px(16));
-    int bar = max(1, min(px(7), w / 3));
+    int labels = opt.labels && h >= px(148) && w >= px(28);
+    int height = max(1, h - (labels ? px(16) : 0));
+    int bar = max(1, w / 2 - max(2, w / 12));
     for (int c = 0; c < 2; c++) {
         int x = l + w * (1 + 2 * c) / 4;
         int bottom = t + height;
@@ -218,20 +222,20 @@ static void drawLevels(int l, int t, int w, int h, uint32_t grid, const double *
             rmsDb[c] = init ? db : followDb(rmsDb[c], db, dt);
             markerDb[c] = init ? peakDb : followDb(markerDb[c], peakDb, dt);
         }
-        double amount = unit(1 - (rmsDb[c] + liveDb) / style.rmsFloor);
+        double amount = levelPosition(rmsDb[c] + liveDb);
         peakDb = fmin(0., markerDb[c] + liveDb);
         int fill = round(height * amount);
         plotBox(x - bar / 2, t, bar, height, grid);
         for (int i = 0; i < fill; i += step) {
             int size = min(fill - i, max(1, step - 1));
-            uint32_t ink = barInk((i + size) / (double)height, unit(1 - rmsDb[c] / style.rmsFloor));
+            uint32_t ink = barInk((i + size) / (double)height, amount);
             plotBox(x - bar / 2, bottom - i - size, bar, size, ink);
         }
         if (style.rmsPeaks && peakDb > style.rmsFloor) {
-            int marker = round((height - 2) * unit(peakDb / style.rmsFloor));
+            int marker = round((height - 2) * (1 - levelPosition(peakDb)));
             plotBox(x - bar / 2 - 1, t + marker, bar + 2, 2, WHITE);
         }
-        caption(x, bottom + px(2), 1, DIM, c ? "R" : "L", CENTER_TEXT);
+        if (labels) caption(x, bottom + px(2), 1, DIM, c ? "R" : "L", CENTER_TEXT);
     }
 }
 static void drawScope(int l, int t, int w, int h, uint32_t grid, const double *peak) {
@@ -271,11 +275,39 @@ static void drawScope(int l, int t, int w, int h, uint32_t grid, const double *p
             if (style.scopeChannel == 4) z = (c ? -1 : 1) * fabs(z);
             line[i] = (Vertex){l + i * (w - 1) / (len - 1), y - round(amplitude * z)};
         }
-        if (opt.palette == 6) {
+        if (paletteId() == RAINBOW) {
             for (int i = 1; i < len; i++)
                 plotStroke(line + i - 1, 2, color(i / (double)(len - 1)), 1);
         } else
             plotStroke(line, len, levelColor(style.scopeChannel == 3 ? high : peak[c]), 1);
+    }
+}
+// Show signed sample extrema, not a mirrored envelope. Preserve narrow
+// transients even when hundreds of samples collapse into one screen column.
+static void drawLongTrace(int l, int t, int w, int h, uint32_t grid) {
+    if (!trace || traceFrames < 2) return;
+    int len = min(traceFrames, max(2, displayRate * work.traceMs / 1000));
+    int center = t + h / 2;
+    double gain = .48 * h * work.traceGain / 100. * pow(10., liveDb / 20.);
+    if (opt.grid) plotBox(l, center, w, 1, grid);
+    int last = center;
+    for (int x = 0; x < w; x++) {
+        int first = x * len / w, end = max(first + 1, (x + 1) * len / w);
+        double lo = 1e9, hi = -1e9;
+        for (int i = first; i < end; i++) {
+            const double *v = trace + 2 * (traceFrames - len + i);
+            double a = work.traceChannel == 3 ? (v[0] + v[1]) * .5 : v[work.traceChannel == 2];
+            double b = work.traceChannel ? a : v[1];
+            lo = fmin(lo, fmin(a, b));
+            hi = fmax(hi, fmax(a, b));
+        }
+        int top = center - (int)round(fmin(h * .48, fmax(-h * .48, hi * gain)));
+        int bottom = center - (int)round(fmin(h * .48, fmax(-h * .48, lo * gain)));
+        int anchor = work.traceFill ? center : last;
+        last = (top + bottom) / 2;
+        top = min(top, anchor);
+        bottom = max(bottom, anchor);
+        plotBox(l + x, top, 1, bottom - top + 1, levelColor(fmax(fabs(lo), fabs(hi))));
     }
 }
 static void drawVU(int l, int t, int w, int h, const double *avg) {
@@ -307,6 +339,10 @@ static void drawVU(int l, int t, int w, int h, const double *avg) {
     }
 }
 static void otherView(MeterMode mode, int l, int t, int w, int h, const double *db, size_t n, uint32_t grid) {
+    if (mode == LONG_TRACE) {
+        drawLongTrace(l, t, w, h, grid);
+        return;
+    }
     if (mode == WAVEFORM) {
         drawWaveform(l, t, w, h, grid);
         return;

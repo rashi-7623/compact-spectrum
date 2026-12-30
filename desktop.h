@@ -18,15 +18,10 @@ static void trayAdd(void) {
     Shell_NotifyIconW(NIM_ADD, &tray);
 }
 static void changeMode(int m) {
-    if (m == LEVELS) {
-        opt.meters = !opt.meters;
-        changed();
-        if (panel) InvalidateRect(panel, NULL, FALSE);
-        return;
-    }
     for (int i = 0; i < MAX_PANES - 1; i++)
         if (*extraSlot(i) == m + 1) *extraSlot(i) = mode + 1;
     mode = m;
+    if (m == LEVELS) opt.meters = 1;
     paused = 0;
     wasSilent = 0;
     resetGraph = 1;
@@ -294,7 +289,7 @@ static void trayMenu(void) {
     AppendMenuA(menu, MF_STRING, 2, locked ? "Unlock desktop" : "Lock to desktop");
     AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
     for (int i = 0; i < MODE_COUNT; i++)
-        AppendMenuA(menu, MF_STRING | ((i == LEVELS ? opt.meters : (int)mode == i) ? MF_CHECKED : 0), 10 + i,
+        AppendMenuA(menu, MF_STRING | (((int)mode == i) ? MF_CHECKED : 0), 10 + i,
                     i == LEVELS ? "RMS && Peak" : modes[i]);
     AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
     AppendMenuA(menu, MF_STRING, 3, "Exit");

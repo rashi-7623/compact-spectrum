@@ -11,7 +11,7 @@ typedef struct {
 } Visual;
 // Keep stored gain units compatible with earlier projects. 1000 now reads as 100%.
 static const Visual automatic = {0,     0,   3000, 0,  1000, 0,   0,  16, 8,       0, 20,
-                                 20000, 3,   1000, 1,  300,  -72, 1,  1,  18,      1, 0,
+                                 20000, 3,   1000, 1,  35,   -72, 1,  1,  18,      1, 0,
                                  1000,  -18, 300,  20, 0,    1,   65, 0,  0x0080ff};
 static int visualValid(Visual v) {
 #define RANGE(x, a, b) (v.x >= (a) && v.x <= (b))
@@ -76,7 +76,7 @@ static unsigned int vivid(double t, unsigned int a, unsigned int mid, unsigned i
     return hsv(h + t * (fmod(H - h + 540, 360) - 180), s + t * (S - s), v + t * (V - v));
 }
 static unsigned int ember(double t) {
-    const unsigned int ramp[] = {0x170b0e, 0x511e32, 0x752887, 0x5639de, 0x3b84ff, 0x94dbff, 0xedfaff};
+    const unsigned int ramp[] = {0x341825, 0x73394f, 0xb44dae, 0x9260ef, 0x749aff, 0xc0d6ff, 0xf7fbff};
     double p = unit(t) * 6;
     int i = (int)fmin(p, 5);
     double f = p - i;

@@ -17,51 +17,64 @@ static int px(int v) { return (int)round(v * scale); }
 static AudioHistory audioHistory;
 #define WHITE (opt.light ? rgb8(26, 32, 44) : rgb8(239, 241, 246))
 #define DIM (opt.light ? rgb8(81, 91, 110) : rgb8(155, 161, 176))
-static uint32_t paletteSample(double t) {
-    if (opt.palette == 6) return hsv(360 * t, 1, 1);
-    if (opt.palette == 4) return vivid(t, opt.start, style.mid, opt.end, style.useMid);
-    if (opt.palette == 5) return ember(t);
-    if (opt.palette) {
-        uint32_t a = opt.start, b = opt.end;
-        if (opt.palette == 1) {
-            a = rgb8(0, 187, 232);
-            b = rgb8(139, 86, 245);
-        }
-        if (opt.palette == 2) {
-            a = rgb8(255, 171, 25);
-            b = rgb8(243, 44, 92);
-        }
-        if (opt.palette == 3) return WHITE;
-        return vivid(t, a, 0, b, 0);
-    }
-    // Signal: quiet green to hot red through cool blue and violet.
-    static const int stops[][3] = {{29, 231, 107}, {34, 229, 183}, {27, 178, 255}, {77, 94, 255},
-                                   {167, 70, 255}, {255, 56, 152}, {255, 46, 39}};
-    double p = fmin(5.999, fmax(0, t * 6));
-    int k = (int)p;
-    double f = p - k;
-    int c[3];
-    for (int i = 0; i < 3; i++)
-        c[i] = stops[k][i] * (1 - f) + stops[k + 1][i] * f;
-    return rgb8(c[0], c[1], c[2]);
+// Stops are authored in sRGB. Convert to COLORREF only while baking each ramp.
+static const char *paintNames[] = {"Shared", "Signal", "Ice", "Fire", "Mono", "Custom",
+                                    "Ember", "Rainbow", "Frost", "Ink"};
+static int activePaint = MODE_COUNT;
+static int paletteId(void) {
+    int local = activePaint < MODE_COUNT ? work.paint[activePaint].palette : SHARED;
+    return local ? local : opt.palette + 1;
 }
-// Cache the palette so even dense displays use one lookup per pixel.
-static uint32_t color(double t) {
-    static uint32_t lut[512];
-    static int current = -1, light, enabled;
-    static unsigned int a, b, m;
-    if (current != opt.palette || a != opt.start || b != opt.end || m != style.mid ||
-        enabled != style.useMid || light != opt.light) {
-        current = opt.palette;
-        light = opt.light;
-        a = opt.start;
-        b = opt.end;
-        m = style.mid;
-        enabled = style.useMid;
-        for (int i = 0; i < 512; i++)
-            lut[i] = paletteSample(i / 511.);
+static unsigned mixStops(unsigned a, unsigned b, double f) {
+    unsigned out = 0;
+    for (int s = 0; s < 24; s += 8)
+        out |= (unsigned)round(((a >> s) & 255) * (1 - f) + ((b >> s) & 255) * f) << s;
+    return out;
+}
+static unsigned sampleStop(int id, double t, const Paint *paint) {
+    static const unsigned ramps[][7] = {
+        [SIGNAL] = {0x16df94,0x5fe897,0x97ec87,0xe5f275,0xffca62,0xff8858,0xff365e},
+        [ICE] = {0x5345af,0x536ae8,0x398ffe,0x20baff,0x32dedd,0x87f6ec,0xe6ffff},
+        [FIRE] = {0x962669,0xcf295c,0xf34945,0xff752d,0xffac37,0xffda75,0xfff5cc},
+        [RAINBOW] = {0xff454f,0xffba57,0x67ed9e,0x34e2ff,0x5482ff,0xbd65fe,0xff72bc},
+        [FROST] = {0xffffff,0xf8f3ff,0xeabaff,0xc483f5,0x9564e9,0x6855db,0x5140be}
+    };
+    if (id == EMBER) return ember(t);
+    if (id == MONO) return WHITE;
+    if (id == INK) return rgb8(18, 20, 31);
+    if (id == CUSTOM) {
+        if (paint->palette == SHARED) return vivid(t, opt.start, style.mid, opt.end, style.useMid);
+        int j = t >= .5;
+        return mixStops(paint->stops[j], paint->stops[j+1], t * 2 - j);
     }
-    return lut[(int)(unit(t) * 511 + .5)];
+    int j = min(5, (int)(t * 6));
+    return pixelValue(mixStops(ramps[id][j], ramps[id][j+1], t * 6 - j));
+}
+static uint32_t color(double t) {
+    typedef struct {
+        int id, light, mid;
+        unsigned a, b, m, lut[512];
+        Paint paint;
+    } Ramp;
+    static Ramp cache[MODE_COUNT + 1];
+    static const Paint shared = {0};
+    const Paint *p = activePaint == MODE_COUNT ? &shared : &work.paint[activePaint];
+    int id = paletteId();
+    Ramp *v = cache + activePaint;
+    if (v->id != id || v->a != opt.start || v->b != opt.end || v->m != style.mid ||
+        v->mid != style.useMid || v->light != opt.light || memcmp(&v->paint, p, sizeof *p)) {
+        v->id = id;
+        v->light = opt.light;
+        v->a = opt.start;
+        v->b = opt.end;
+        v->m = style.mid;
+        v->mid = style.useMid;
+        v->paint = *p;
+        for (int i = 0; i < 512; i++)
+            v->lut[i] = sampleStop(id, i / 511., p);
+    }
+    int index = (int)(unit(t) * 511 + .5);
+    return v->lut[p->reverse ? 511 - index : index];
 }
 static uint32_t spectrumColor(double db) { return color((db + display.colorTrim + 84.) / 60.); }
 static uint32_t levelColor(double magnitude) {

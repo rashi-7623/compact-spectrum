@@ -101,7 +101,7 @@ static void switchControl(int idx, const void *key, int on, int cy) {
 #include "picker.h"
 static const char *descriptions[MODE_COUNT] = {
     "Frequency levels", "Stereo history",     "Frequency over time", "Width and correlation",
-    "Right edge",       "Live stereo signal", "Calibrated average"};
+    "Stereo levels", "Live stereo signal", "Calibrated average", "Wide sample view"};
 static void meterGlyph(int i, int y, COLORREF ink) {
     int x = pt(34);
     y = pt(y);
@@ -160,7 +160,7 @@ static void paintModes(void) {
     selectMeters();
     for (int i = 0; i < MODE_COUNT; i++) {
         int cy = rowY(i) + 15;
-        int on = i == LEVELS ? opt.meters : showing(i);
+        int on = showing(i);
         if (hoveredRow == i)
             pill(pt(10), pt(cy - 29), pt(462), pt(58), opt.light ? RGB(239, 239, 239) : RGB(36, 36, 36));
         meterGlyph(i, cy, on ? WHITE : DIM);
@@ -268,6 +268,17 @@ static void paintRow(Row row, int y, int idx) {
     case PLACE:
         choiceGroup(y, 2, (const char *[]){"Window", "Desktop"}, locked);
         break;
+    case STREAM:
+        segment(156, y, 312, "Rainbow  /  Levels  /  Long trace", 0);
+        break;
+    case PAINT:
+        activePaint = tune;
+        segment(156, y, 312, paintNames[work.paint[tune].palette], 0);
+        for (int x = 0; x < pt(76); x++)
+            box(pt(170) + x, pt(y + 10), 1, pt(10), color(x / (double)pt(75)));
+        activePaint = MODE_COUNT;
+        chevron(pt(445), pt(y + 15), pt(4), 0, pt(2), DIM);
+        break;
     case GRADIENT:
         for (int x = 0; x < pt(308); x++) {
             double d = fmax(0, pt(10) - min(x, pt(308) - 1 - x));
@@ -292,8 +303,11 @@ static void paintRow(Row row, int y, int idx) {
         segment(156, y, 312, "Equal sizes", 0);
         break;
     case SLOTS:
-        for (int k = 0; k < 3; k++)
-            segment(156 + 44 * k, y, 44, ((const char *[]){"1", "2", "3"})[k], slot == k);
+        segment(156, y, 36, "<", 0);
+        char number[16];
+        sprintf(number, "%d / 12", slot + 1);
+        centeredText(pt(220), pt(y+15), textFont, WHITE, number, TA_CENTER);
+        segment(250, y, 36, ">", 0);
         segment(288, y, 90, "Save", 0);
         segment(378, y, 90, "Load", 0);
         break;
@@ -308,7 +322,7 @@ static const char *panelHint(void) {
                                      "Live adjusts every meter. The playback level stays unchanged.",
                                      "Choose a palette or use Edit to create your own.",
                                      "Choose a monitor and snap position, or use Free to move it.",
-                                     "Save a layout and its meter settings in one of three slots.",
+                                     "Save a layout and its meter settings in one of twelve slots.",
                                      "Point to a control for help."};
     if (i < 0 || i >= rowCount()) return overview[tab];
     static const char *meters[] = {"See which frequencies are loudest, from bass to treble.",
@@ -318,14 +332,18 @@ static const char *panelHint(void) {
                                    "Bars show average loudness. Thin lines mark peaks.",
                                    "See the shape of the signal over a few milliseconds.",
                                    "A slower needle shows the average signal level.",
-                                   "Fixed keeps the scale steady. Live follows peaks."};
+                                   "Inspect a longer slice of the live signal, sample by sample."};
     if (tab == METERS && i < MODE_COUNT) {
-        if (i != LEVELS && meterCount == 1 && showing(i))
+        if (meterCount == 1 && showing(i))
             return "Keep one graph visible. Enable another before removing it.";
         return meters[i];
     }
     if (tab == PRESETS && i == 1 && focused == 1) return presetHint;
     Row r = rowAt(i);
+    if (r.kind == STREAM) return "Show two wide waveforms with a slim stereo meter between them.";
+    if (r.kind == PAINT) return "Choose a ramp, reverse it or edit three colors for this meter.";
+    if (r.value == &work.sensitivity) return "Above 100%, loud passages travel farther. Audio stays unchanged.";
+    if (r.value == &work.traceMs) return "Limited by the last 8192 samples at the current sample rate.";
     if (r.kind == EQUALIZE) return "Reset the pane dividers without changing the meter order.";
     if (r.value == &layout.shape) return "Drag a graph to swap it. Drag its edge to resize it.";
     if (r.value == &opt.grid) return "Show reference lines on all graphs that support them.";
@@ -335,7 +353,7 @@ static const char *panelHint(void) {
     if (r.value == &style.scopeChannel) return "Both overlays the channels. Mix combines them into one.";
     if (r.value == &style.waveChannels) return "L / R shows left above the line and right below.";
     if (r.value == &dynamics.averageMs) return "Average recent peaks. Longer windows ignore brief jumps.";
-    if (r.value == &dynamics.waveInk) return "Peak Hz colors each moment by its strongest frequency.";
+    if (r.value == &dynamics.waveInk) return "Peak Hz follows the strongest pitch. Tone reacts to treble too.";
     if (r.value == &dynamics.peakMs) return "Short windows let peak markers fall sooner after a hit.";
     if (r.value == &dynamics.reactiveBars) return "Color the entire bar by its channel level as it changes.";
     if (r.value == &dynamics.riseMs) return "Shorter rise times make bars and peaks react faster.";
@@ -349,7 +367,7 @@ static const char *panelHint(void) {
                : hoverX >= 260 ? "Linear gives every 100 Hz the same amount of space."
                                : "Log gives each octave equal space, making bass easier to see.";
     if (r.value == &opt.floor) return "The quietest level visible at the bottom of the plot.";
-    if (r.value == &display.live) return "Live adapts all seven meters to the signal level.";
+    if (r.value == &display.live) return "Live adapts all eight meters to the signal level.";
     if (r.value == &style.scopeGain || r.value == &style.waveGain || r.value == &style.stereoZoom)
         return display.live ? "Switch to Fixed to use this gain. Live adjusts it for you."
                             : "Resize the graph without changing playback volume.";
@@ -468,6 +486,8 @@ static void scene(int id) {
     style = automatic;
     dynamics = DEFAULT_DYNAMICS;
     options = standard;
+    work = INITIAL_WORKSPACE;
+    opt.meters = 0;
     layout = (Arrangement){0};
     changeMode(SPECTRUM);
     resetMeter();
@@ -500,6 +520,78 @@ static void scene(int id) {
 static void scrollPointer(int y) {
     int track = listBottom() - listTop(), thumb = track * track / (track + scrollMax());
     if (track > thumb) scrollTo(MulDiv(y - listTop() - scrollDrag, scrollMax(), track - thumb));
+}
+static void meterMenu(int id, HWND owner) {
+    if ((unsigned)id >= MODE_COUNT) return;
+    HMENU menu = CreatePopupMenu();
+    Paint *p = &work.paint[id];
+    AppendMenuA(menu, MF_STRING, 1, id == LEVELS ? "RMS && Peak settings..." : modes[id]);
+    AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
+    for (int i = 0; i < PAINT_COUNT; i++) {
+        if (i == CUSTOM) continue;
+        AppendMenuA(menu, MF_STRING | (p->palette == i ? MF_CHECKED : 0), 10 + i, paintNames[i]);
+    }
+    AppendMenuA(menu, MF_STRING | (p->reverse ? MF_CHECKED : 0), 2, "Reverse gradient");
+    HMENU custom = CreatePopupMenu();
+    AppendMenuA(custom, MF_STRING, 30, "Start...");
+    AppendMenuA(custom, MF_STRING, 31, "Middle...");
+    AppendMenuA(custom, MF_STRING, 32, "End...");
+    AppendMenuA(menu, MF_POPUP | (p->palette == CUSTOM ? MF_CHECKED : 0), (UINT_PTR)custom, "Custom colors");
+    AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
+    if (id == WAVEFORM) {
+        AppendMenuA(menu, MF_STRING, 3, "Rainbow by tone");
+        AppendMenuA(menu, MF_STRING, 4, "White bass / violet highs");
+    }
+    if (id == LEVELS) AppendMenuA(menu, MF_STRING, 5, "Fast response");
+    AppendMenuA(menu, MF_STRING, 6, "Reset pane sizes");
+    if (meterCount > 1 && showing(id)) AppendMenuA(menu, MF_STRING, 7, "Hide meter");
+    POINT at;
+    GetCursorPos(&at);
+    if (owner == panel && keyboardFocus) {
+        at = (POINT){pt(RAIL + 260), pt(rowY(max(0, focused)) + 15)};
+        ClientToScreen(panel, &at);
+    }
+    int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, at.x, at.y, 0, owner, NULL);
+    DestroyMenu(menu);
+    if (!cmd) return;
+    if (cmd == 1) {
+        if (owner == window) openPanel();
+        openPage(TUNE, id);
+        return;
+    }
+    if (cmd >= 10 && cmd < 10 + PAINT_COUNT) p->palette = cmd - 10;
+    if (cmd == 2) p->reverse = !p->reverse;
+    if (cmd == 3 || cmd == 4) {
+        p->palette = cmd == 3 ? RAINBOW : FROST;
+        p->reverse = 0;
+        dynamics.waveInk = cmd == 3 ? BY_BRIGHTNESS : BY_FREQUENCY;
+    }
+    if (cmd == 5) {
+        style.rmsTime = 25;
+        dynamics.peakMs = 5;
+        dynamics.riseMs = 0;
+        dynamics.decayDb = 220;
+        work.sensitivity = 400;
+    }
+    if (cmd == 6) equalize();
+    if (cmd == 7) flipMeter(id);
+    if (cmd >= 30 && cmd <= 32) {
+        static COLORREF recent[16];
+        Paint edited = *p;
+        if (p->palette != CUSTOM) {
+            activePaint = id;
+            for (int i = 0; i < 3; i++) edited.stops[i] = sampleStop(paletteId(), i * .5, p);
+            activePaint = MODE_COUNT;
+        }
+        CHOOSECOLORW cc = {.lStructSize = sizeof cc, .hwndOwner = owner, .lpCustColors = recent,
+                           .rgbResult = edited.stops[cmd - 30], .Flags = CC_FULLOPEN | CC_RGBINIT};
+        if (!ChooseColorW(&cc)) return;
+        edited.stops[cmd - 30] = cc.rgbResult;
+        edited.palette = CUSTOM;
+        *p = edited;
+    }
+    changed();
+    if (panel) InvalidateRect(panel, NULL, FALSE);
 }
 static void panelClick(int x, int y) {
     SetFocus(panel);
@@ -568,6 +660,7 @@ static void panelClick(int x, int y) {
             dock.depth = 180;
             mode = SCOPE;
             layout = (Arrangement){0};
+            work = INITIAL_WORKSPACE;
             opt = defaults;
             display = FIXED_DISPLAY;
             options = studio;
@@ -610,6 +703,27 @@ static void panelClick(int x, int y) {
         }
         return;
     }
+    if (r.kind == STREAM) {
+        mode = WAVEFORM;
+        options = standard;
+        options.extra[0] = LEVELS + 1;
+        options.extra[1] = LONG_TRACE + 1;
+        opt.meters = 1;
+        layout = (Arrangement){.shape = ACROSS, .horizontal = {477,523}};
+        work = INITIAL_WORKSPACE;
+        work.paint[WAVEFORM].palette = RAINBOW;
+        work.paint[LONG_TRACE].palette = opt.light ? INK : MONO;
+        style.waveChannels = 0;
+        style.waveMs = 2000;
+        dynamics.waveInk = BY_BRIGHTNESS;
+        style.rmsTime = 35;
+        dynamics.peakMs = 10;
+        selectMeters();
+        resetGraph = 1;
+        refresh();
+        return;
+    }
+    if (r.kind == PAINT) { meterMenu(tune, panel); return; }
     if (r.kind == MONITOR) {
         monitorMenu();
         return;
@@ -684,7 +798,7 @@ static void panelClick(int x, int y) {
     case SLOTS:
         presetHint = presetHelp;
         if (x < 288)
-            slot = (x - 156) / 44;
+            slot = (slot + (x < 222 ? 11 : 1)) % 12;
         else
             preset(x < 378);
         break;
@@ -757,7 +871,7 @@ static void panelKey(int key) {
         x = d > 0 ? 429 : d < 0 ? 273 : key == VK_SPACE ? 351 : 195;
         break;
     case SLOTS:
-        x = d ? 160 + 44 * clamp(slot + d, 0, 2) : key == VK_SPACE ? 305 : 410;
+        x = d ? (d < 0 ? 170 : 265) : key == VK_SPACE ? 305 : 410;
         break;
     case TOGGLE:
     case LOGIN:

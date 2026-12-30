@@ -15,6 +15,8 @@ enum {
     GRADIENT,
     MONITOR,
     ANCHOR,
+    STREAM,
+    PAINT,
     DEPTH
 };
 typedef struct {
@@ -44,7 +46,7 @@ static Row meterRows[][15] = {
     {PICK("Channels", style.waveChannels, 4, "L / R", "Left", "Right", "Split"),
      SL("History", style.waveMs, 250, 5000, " ms"),
      {"Fixed gain", &style.waveGain, 10, 3200, 1, "%"},
-     PICK("Color by", dynamics.waveInk, 3, "Peak Hz", "Level", "Time"),
+     PICK("Color by", dynamics.waveInk, 4, "Peak Hz", "Level", "Time", "Tone"),
      PICK("Amplitude", display.waveLinear, 2, "dB", "Linear"),
      SL("dB floor", display.waveFloor, -120, -12, " dB")},
     {PICK("Color map", style.heatMap, 2, "Ember", "Palette"),
@@ -57,13 +59,17 @@ static Row meterRows[][15] = {
     {SL("RMS window", style.rmsTime, 10, 2000, " ms"), SL("Peak window", dynamics.peakMs, 5, 500, " ms"),
      SL("Rise time", dynamics.riseMs, 0, 500, " ms"), SL("Decay", dynamics.decayDb, 5, 240, " dB/s"),
      SWITCH("Dynamic color", dynamics.reactiveBars), SL("Minimum level", style.rmsFloor, -120, -12, " dB"),
-     SWITCH("Peak markers", style.rmsPeaks), PICK("Style", style.rmsStyle, 2, "Segments", "Solid")},
+     SWITCH("Peak markers", style.rmsPeaks), PICK("Style", style.rmsStyle, 2, "Segments", "Solid"),
+     SL("Sensitivity", work.sensitivity, 100, 600, "%")},
     {PICK("Channels", style.scopeChannel, 5, "Both", "L", "R", "Mix", "L / R"),
      SL("Time span", style.scopeMs, 1, 40, " ms"),
      PICK("Trigger", style.scopeTrigger, 2, "Free run", "Rising edge"),
      {"Fixed gain", &style.scopeGain, 10, 3200, 1, "%"}},
     {SL("0 VU reference", style.vuReference, -30, -6, " dB"), SL("Averaging", style.vuTime, 50, 1500, " ms"),
-     SL("Scale below zero", style.vuScale, 10, 40, " dB")}};
+     SL("Scale below zero", style.vuScale, 10, 40, " dB")},
+    {SL("Time span", work.traceMs, 10, 180, " ms"),
+     PICK("Channels", work.traceChannel, 4, "Both", "Left", "Right", "Mix"),
+     SL("Gain", work.traceGain, 10, 500, "%"), SWITCH("Fill", work.traceFill)}};
 static Row displayRows[] = {PICK("Scale", display.live, 2, "Fixed", "Live"),
                             {"Min. live gain", &display.minimum, 10, 3199, 1, "%"},
                             {"Max. live gain", &display.maximum, 11, 3200, 1, "%"},
@@ -100,7 +106,7 @@ static Row desktopRows[] = {ACTION("Placement", PLACE),
                             SL("Screen inset", style.desktopMargin, 0, 100, " px"),
                             {0}};
 static Row presetRows[] = {
-    ACTION("Quick setup", SCENE), ACTION("My presets", SLOTS), ACTION("Start at sign-in", LOGIN), {0}};
+    ACTION("Quick setup", SCENE), ACTION("My presets", SLOTS), ACTION("Stream", STREAM), ACTION("Start at sign-in", LOGIN), {0}};
 static Row *rowsFor(int section, int desktop) {
     switch (section) {
     case LAYOUT:

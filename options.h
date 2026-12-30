@@ -1,9 +1,9 @@
 #pragma once
 #include "visual.h"
 // Stored mode IDs are part of settings.ini. Append new IDs, never reorder.
-typedef enum { SPECTRUM, WAVEFORM, SPECTROGRAM, STEREO, LEVELS, SCOPE, VU, MODE_COUNT } MeterMode;
+typedef enum { SPECTRUM, WAVEFORM, SPECTROGRAM, STEREO, LEVELS, SCOPE, VU, LONG_TRACE, MODE_COUNT } MeterMode;
 static const char *modes[MODE_COUNT] = {"Spectrum",   "Waveform",     "Spectrogram", "Stereo scope",
-                                        "RMS & Peak", "Oscilloscope", "VU meter"};
+                                        "RMS & Peak", "Oscilloscope", "VU meter", "Long trace"};
 static MeterMode mode;
 typedef struct {
     int light, palette, opacity, clear, low, high, floor, ceil, gate, spacing, release;
@@ -22,16 +22,44 @@ typedef struct {
 static const Options standard = {0, 0, 0, {0, 0, 0}};
 static Options options = {0, 0, 0, {0, 0, 0}};
 static const Options studio = {0, 0, 0, {STEREO + 1, SPECTROGRAM + 1, WAVEFORM + 1}};
-enum { TILES, ACROSS, DOWN, MAX_PANES = 6 };
+enum { TILES, ACROSS, DOWN, MAX_PANES = MODE_COUNT };
 typedef struct {
     int shape, tail[2];
     // Per-mille positions. Zero means equal spacing.
     int horizontal[5], vertical[5], columns[3], rows[2];
 } Arrangement;
 static Arrangement layout;
+// New fields live outside the original binary profile and preset records.
+enum { SHARED, SIGNAL, ICE, FIRE, MONO, CUSTOM, EMBER, RAINBOW, FROST, INK, PAINT_COUNT };
+typedef struct {
+    int palette, reverse;
+    unsigned stops[3];
+} Paint;
+typedef struct {
+    Paint paint[MODE_COUNT];
+    int tail[2], horizontal[2], vertical[2], column, row, rail;
+    int sensitivity, traceMs, traceGain, traceChannel, traceFill;
+} Workspace;
+#define INITIAL_WORKSPACE ((Workspace){.paint = {[WAVEFORM] = {FROST}, [LONG_TRACE] = {MONO}}, \
+    .sensitivity = 320, .traceMs = 150, .traceGain = 100, .traceChannel = 0, .traceFill = 1})
+static Workspace work = INITIAL_WORKSPACE;
+static int validWorkspace(Workspace v) {
+    for (int i = 0; i < MODE_COUNT; i++)
+        if ((unsigned)v.paint[i].palette >= PAINT_COUNT || (unsigned)v.paint[i].reverse > 1) return 0;
+    for (int i = 0; i < 2; i++)
+        if ((unsigned)v.tail[i] > MODE_COUNT || (unsigned)v.horizontal[i] > 1000 ||
+            (unsigned)v.vertical[i] > 1000) return 0;
+    return (unsigned)v.row <= 1000 && (unsigned)v.column <= 1000 && (unsigned)v.rail <= 1000 &&
+           v.sensitivity >= 100 && v.sensitivity <= 600 && v.traceMs >= 10 && v.traceMs <= 180 &&
+           v.traceGain >= 10 && v.traceGain <= 500 && (unsigned)v.traceChannel <= 3 &&
+           (unsigned)v.traceFill <= 1;
+}
 static int meterList[MAX_PANES], meterCount;
-static int *extraSlot(int n) { return n < 3 ? &options.extra[n] : &layout.tail[n - 3]; }
+static int *extraSlot(int n) { return n < 3 ? &options.extra[n] : n < 5 ? &layout.tail[n - 3] : &work.tail[n - 5]; }
 static void equalize(void) {
+    work.rail = work.column = work.row = 0;
+    memset(work.horizontal, 0, sizeof work.horizontal);
+    memset(work.vertical, 0, sizeof work.vertical);
     memset(layout.horizontal, 0, sizeof layout.horizontal);
     memset(layout.vertical, 0, sizeof layout.vertical);
     memset(layout.columns, 0, sizeof layout.columns);
@@ -46,39 +74,29 @@ static int validLayout(Arrangement v) {
             return 0;
     return 1;
 }
-// Legacy layouts used one whole grid cell for the level meter.
-// Preserve all other plots, choosing the first remaining plot as primary.
-static int migrateLevels(void) {
-    if (mode != LEVELS && options.extra[0] != LEVELS + 1 && options.extra[1] != LEVELS + 1 &&
-        options.extra[2] != LEVELS + 1)
-        return 0;
-    int next = 0;
-    for (int i = 0; i < 3; i++) {
-        int id = options.extra[i];
-        if (!id) continue;
-        if (id == LEVELS + 1) continue;
-        if (mode == LEVELS)
-            mode = (MeterMode)(id - 1);
-        else
-            options.extra[next++] = id;
+// Upgrade the former fixed side strip once. Keep explicitly tuned settings.
+static void legacyWorkspace(void) {
+    work = INITIAL_WORKSPACE;
+    if (style.rmsTime == 300 && style.rmsFloor == -72) {
+        style.rmsTime = 35;
+
     }
-    if (mode == LEVELS) mode = SPECTRUM;
-    while (next < 3)
-        options.extra[next++] = 0;
-    opt.meters = 1;
-    return 1;
 }
 static void selectMeters(void) {
     meterCount = 1;
     meterList[0] = mode;
     for (int i = 0; i < MAX_PANES - 1; i++) {
         int id = *extraSlot(i) - 1;
-        if (id == LEVELS) continue;
+
         if (id < 0 || id >= MODE_COUNT) continue;
         int j = 0;
         while (j < meterCount && meterList[j] != id)
             j++;
         if (j == meterCount) meterList[meterCount++] = id;
+    }
+    if (opt.meters && meterCount < MAX_PANES) {
+        for (int i = 0; i < meterCount; i++) if (meterList[i] == LEVELS) return;
+        meterList[meterCount++] = LEVELS;
     }
 }
 static int showing(int id) {
@@ -87,15 +105,12 @@ static int showing(int id) {
     return 0;
 }
 static void commitOrder(void) {
+    opt.meters = showing(LEVELS);
     mode = (MeterMode)meterList[0];
     for (int i = 1; i < MAX_PANES; i++)
         *extraSlot(i - 1) = i < meterCount ? meterList[i] + 1 : 0;
 }
 static void flipMeter(int id) {
-    if (id == LEVELS) {
-        opt.meters = !opt.meters;
-        return;
-    }
     selectMeters();
     if (showing(id)) {
         if (meterCount == 1) return;
@@ -122,7 +137,15 @@ static int validSettings(Settings v) {
 
 static void resetVisual(Visual *s, int meter) {
 #define RESTORE(field) s->field = automatic.field
+    Workspace initial = INITIAL_WORKSPACE;
+    work.paint[meter] = initial.paint[meter];
     switch (meter) {
+    case LONG_TRACE:
+        work.traceMs = initial.traceMs;
+        work.traceGain = initial.traceGain;
+        work.traceChannel = initial.traceChannel;
+        work.traceFill = initial.traceFill;
+        break;
     case SPECTRUM:
         RESTORE(spectrum);
         RESTORE(map);
@@ -147,6 +170,7 @@ static void resetVisual(Visual *s, int meter) {
         RESTORE(stereoPoint);
         break;
     case LEVELS:
+        work.sensitivity = initial.sensitivity;
         RESTORE(rmsTime);
         RESTORE(rmsFloor);
         RESTORE(rmsPeaks);

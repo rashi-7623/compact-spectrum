@@ -7,7 +7,7 @@ static RECT panes[MAX_PANES];
 static Divider dividers[MAX_PANES - 1];
 static int dividerCount, dragSplit = -1, dragSource = -1, dragTarget = -1;
 static int boundary(int *position, int axis, int size, int index, int count, int low, int start, int end) {
-    int gap = min(px(axis ? 65 : 100), size / (count + 1));
+    int gap = min(px(axis ? 36 : 40), size / (count + 1));
     int high = size - (count - index) * gap;
     int value = *position ? MulDiv(*position, size, 1000) : size * index / count;
     int at = max(low + gap, min(high, value));
@@ -18,21 +18,40 @@ static int boundary(int *position, int axis, int size, int index, int count, int
         high,     axis ? (RECT){start, at - hit, end, at + hit} : (RECT){at - hit, start, at + hit, end}};
     return at;
 }
+static int *linearSplit(int vertical, int i) {
+    if (i < 5) return (vertical ? layout.vertical : layout.horizontal) + i;
+    return (vertical ? work.vertical : work.horizontal) + i - 5;
+}
 static void arrange(int w, int h) {
     dividerCount = 0;
     int across = layout.shape == ACROSS, down = layout.shape == DOWN;
-    int rows = across ? 1 : down ? meterCount : (meterCount + 1) / 2;
+    int count = meterCount;
+    // Keep the compact trailing pair on existing layouts. It participates
+    // in hit testing and ordering just like each of the other panes.
+    if (count > 1 && meterList[count - 1] == LEVELS && !down) {
+        int gap = min(px(38), w / (count + 1));
+        int edge = work.rail ? MulDiv(work.rail, w, 1000) : w - px(46);
+        int low = (count - 1) * gap;
+        edge = max(low, min(w - gap, edge));
+        int hit = px(5);
+        dividers[dividerCount++] = (Divider){&work.rail, 0, w, low, w-gap,
+                                              {edge-hit,0,edge+hit,h}};
+        panes[--count] = (RECT){edge,0,w,h};
+        w = edge;
+    }
+    int rows = across ? 1 : down ? count : (count + 1) / 2;
     int i = 0, y = 0;
     for (int row = 0; row < rows; row++) {
-        int cols = across ? meterCount : down ? 1 : min(2, meterCount - i);
-        int bottom = row == rows - 1 ? h
-                                     : boundary(down ? layout.vertical + row : layout.rows + row, 1, h,
-                                                row + 1, rows, y, 0, w);
+        int cols = across ? count : down ? 1 : min(2, count - i);
+        int *split = down ? linearSplit(1, row) : row < 2 ? layout.rows + row : &work.row;
+        int bottom = row == rows - 1 ? h : boundary(split, 1, h, row + 1, rows, y, 0, w);
         int x = 0;
         for (int col = 0; col < cols; col++) {
-            int right = col == cols - 1 ? w
-                                        : boundary(across ? layout.horizontal + col : layout.columns + row, 0,
-                                                   w, col + 1, cols, x, y, bottom);
+            int right = w;
+            if (col < cols - 1) {
+                int *p = across ? linearSplit(0, col) : row < 3 ? layout.columns + row : &work.column;
+                right = boundary(p, 0, w, col + 1, cols, x, y, bottom);
+            }
             panes[i++] = (RECT){x, y, right, bottom};
             x = right;
         }
@@ -60,12 +79,12 @@ static void moveDivider(POINT p) {
             *a.position =
                 MulDiv(a.axis ? a.strip.top + a.strip.bottom : a.strip.left + a.strip.right, 500, a.size);
     }
-    for (int i = dragSplit + 1; i < dividerCount; i++) {
+    for (int i = dragSplit + 1; d.position != &work.rail && i < dividerCount; i++) {
         Divider other = dividers[i];
         if (d.axis == other.axis && (d.axis || d.strip.top == other.strip.top)) {
             int count = d.axis ? (layout.shape == DOWN ? meterCount : (meterCount + 1) / 2) : meterCount;
             d.upper =
-                MulDiv(*other.position, d.size, 1000) - min(px(d.axis ? 65 : 100), d.size / (count + 1));
+                MulDiv(*other.position, d.size, 1000) - min(px(d.axis ? 36 : 40), d.size / (count + 1));
             break;
         }
     }

@@ -45,6 +45,7 @@ static int dirty, saveFailed;
 static ULONGLONG saveAt;
 static HFONT ui, axis, mono, barFont;
 static void openPanel(void);
+static void meterMenu(int id, HWND owner);
 static void changed(void) {
     repaint = 1;
     dirty = 1;
@@ -64,6 +65,7 @@ static struct {
     Display display;
     Options options;
     Arrangement arrangement;
+    Workspace workspace;
     Dock dock;
     Dynamics dynamics;
     Visual style;
@@ -84,6 +86,7 @@ static DWORD WINAPI storeProfile(void *unused) {
     ok &= WRITE(L"dynamics1", dynamics);
     ok &= WRITE(L"dock1", dock);
     ok &= WRITE(L"options1", options);
+    ok &= WRITE(L"workspace1", workspace);
     ok &= WRITE(L"arrangement1", arrangement);
     ok &= WritePrivateProfileStringW(L"Compact", L"desktop", pending.locked ? L"1" : L"0", ini);
     if (pending.locked) ok &= WRITE(L"monitor", monitor);
@@ -116,6 +119,7 @@ static void saveSettings(void) {
     pending.dynamics = dynamics;
     pending.dock = dock;
     pending.options = options;
+    pending.workspace = work;
     pending.arrangement = layout;
     pending.display = display;
     pending.mode = mode;
@@ -184,7 +188,12 @@ static void loadSettings(void) {
     if (GetPrivateProfileStructW(L"Compact", L"animation1", &motion, sizeof motion, ini) &&
         (unsigned)motion <= 2)
         animationMode = motion;
-    if (migrateLevels()) changed();
+    if (!GetPrivateProfileStructW(L"Compact", L"workspace1", &work, sizeof work, ini) ||
+        !validWorkspace(work)) {
+        legacyWorkspace();
+        if (dynamics.peakMs == 35) dynamics.peakMs = 10;
+        changed();
+    }
     hold = opt.peak;
     pin = opt.pinned;
 }
@@ -497,9 +506,11 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         dragSource = dragTarget = dragSplit = -1;
         if (GetCapture() == h) ReleaseCapture();
         return 0;
-    case WM_RBUTTONUP:
-        toggle(5);
+    case WM_RBUTTONUP: {
+        int i = paneAt((POINT){GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});
+        if (i >= 0 && !locked) meterMenu(meterList[i], h);
         return 0;
+    }
     case WM_PAINT:
         repaint = 1;
         ValidateRect(h, NULL);
@@ -539,7 +550,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 }
 static void releaseCanvas(void);
 static void releaseChrome(void);
-static int start(size_t length) {
+static __declspec(noinline) int start(size_t length) {
     HWND other = FindWindowW(L"CompactFFT", L"Compact | Desktop Spectrum");
     if (other) {
         DWORD pid;
@@ -661,7 +672,7 @@ int meter_read(double *audio, size_t n) {
     wasSilent = silent;
     // Only FFT and instantaneous views need a contiguous sample buffer.
     int fft = showing(SPECTRUM) || showing(SPECTROGRAM) || showing(WAVEFORM);
-    int waveform = showing(STEREO) || showing(SCOPE);
+    int waveform = showing(STEREO) || showing(SCOPE) || showing(LONG_TRACE);
     if (fft || waveform) {
         double *target = fft ? audio : trace;
         memcpy(target, ring + cursor, (n - cursor) * sizeof(double));
@@ -775,8 +786,7 @@ void meter_draw(const double *db, size_t n, int fresh) {
         ScreenToClient(window, &mouse);
     }
     hover = action(mouse.x, mouse.y, w);
-    int meterWidth = opt.meters ? px(34) : 0;
-    int graphWidth = w - meterWidth;
+    int graphWidth = w;
     int graph = h;
     int showInfo = expanded && meterCount == 1 && mode == SPECTRUM && opt.info;
     int l = locked ? 0 : px(6), r = graphWidth - l;
@@ -826,41 +836,36 @@ void meter_draw(const double *db, size_t n, int fresh) {
     GdiFlush();
     frameTime = clockMs();
     arrange(graphWidth, h);
-    for (int idx = 0; idx < meterCount + !!meterWidth; idx++) {
-        int edge = idx == meterCount;
-        RECT cell = edge ? (RECT){graphWidth, 0, w, h} : panes[idx];
+    for (int idx = 0; idx < meterCount; idx++) {
+        RECT cell = panes[idx];
         int x = cell.left, y = cell.top, x2 = cell.right, y2 = cell.bottom;
         int col = x > 0, row = y > 0;
         int ax = l, ay = t, aw = width, ah = height;
-        if (edge) {
-            x = graphWidth;
-            x2 = w;
-            y = 0;
-            y2 = h;
-            ax = x + px(2);
-            aw = meterWidth - px(4);
-            ay = locked ? px(6) : px(36);
-            ah = h - ay - px(5);
-        } else if (meterCount > 1) {
+        if (meterCount > 1) {
             ax = x + px(5);
             ay = y + px(4);
             aw = x2 - ax - px(5);
             ah = y2 - ay - px(4);
         }
+        if (meterList[idx] == LEVELS && !y && expanded && (x2 > w - px(94) || x < px(218))) {
+            int inset = px(39) - ay;
+            ay += inset;
+            ah -= inset;
+        }
         if (aw < 8 || ah < 8) continue;
+        activePaint = meterList[idx];
         plot.left = x;
         plot.top = y;
         plot.right = x2;
         plot.bottom = y2;
         plot.captions = 0;
-        if (!edge && col) plotBox(x, y, 1, y2 - y, grid);
-        if (!edge && row) plotBox(x, y, x2 - x, 1, grid);
-        if (edge)
-            otherView(LEVELS, ax, ay, aw, ah, db, n, grid);
-        else if (meterList[idx] == SPECTRUM)
+        if (col) plotBox(x, y, 1, y2 - y, grid);
+        if (row) plotBox(x, y, x2 - x, 1, grid);
+        if (meterList[idx] == SPECTRUM)
             moving |= drawSpectrum(ax, ay, aw, ah, db, n, grid);
         else
             otherView(meterList[idx], ax, ay, aw, ah, db, n, grid);
+        activePaint = MODE_COUNT;
         if (plot.captions) {
             int state = SaveDC(dc);
             IntersectClipRect(dc, x, plot.top, x2, y2);
