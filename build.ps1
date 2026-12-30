@@ -27,7 +27,8 @@ if ($TestUI) {
     if($LASTEXITCODE){exit $LASTEXITCODE}
     & ./native/ui-test.exe
     if($LASTEXITCODE){exit $LASTEXITCODE}
-    Write-Host 'UI smoke only. Check docs/windows-development.md and run .\tests\experience.ps1 separately for open regressions.'
+    & ./tests/experience.ps1
+    if($LASTEXITCODE){exit $LASTEXITCODE}
 }
 blood build -o $Output
 exit $LASTEXITCODE

@@ -78,10 +78,14 @@ static void help(void) {
     hoveredRow = -1;
 }
 
-static void compactLayout(void) {
+static void compactLayout(int width, double factor) {
+    dpi = factor;
+    opt.zoom = 100;
+    fonts();
+    int w = px(width), h = px(104);
     // Use the real hit-test handler on a hidden client. Do not send synthetic
     // button messages directly to regions that Windows routes to the caption.
-    window = CreateWindowW(L"STATIC", L"", WS_POPUP, 0, 0, 800, 104, NULL, NULL, NULL, NULL);
+    window = CreateWindowW(L"STATIC", L"", WS_POPUP, 0, 0, w, h, NULL, NULL, NULL, NULL);
     if (!window) {
         expect("Layout: hidden window created", 0);
         return;
@@ -90,16 +94,16 @@ static void compactLayout(void) {
     mode = LEVELS;
     options = (Options){.extra = {WAVEFORM + 1, SPECTRUM + 1}};
     selectMeters();
-    arrange(800, 104);
+    arrange(w, h);
     int draggable = 0;
     for (int y = panes[0].top; y < panes[0].bottom; y++) {
-        POINT p = {400, y}, screen = p;
+        POINT p = {width == 265 ? px(164) : w / 2, y}, screen = p;
         ClientToScreen(window, &screen);
-        if (dividerAt(p) < 0 && action(p.x, y, 800) < 0 &&
+        if (dividerAt(p) < 0 && action(p.x, y, w) < 0 &&
             proc(window, WM_NCHITTEST, 0, MAKELPARAM(screen.x, screen.y)) == HTCLIENT)
             draggable++;
     }
-    printf("First pane in 800x104 column: %d draggable rows at center\n", draggable);
+    printf("First pane in %dx%d column: %d draggable rows\n", w, h, draggable);
     expect("Layout: top meter can be moved", draggable > 0);
     expect("Layout: column fixture has levels first", meterCount == 3 && meterList[0] == LEVELS);
     historyReset(&audioHistory, 48000);
@@ -112,7 +116,6 @@ static void compactLayout(void) {
     // A solid color isolates bar geometry from gradient changes.
     work.paint[LEVELS] = (Paint){MONO};
     static double db[4096];
-    fonts();
     modalFrame = 1;
     for (int single = 0; single < 2; single++) {
         if (single) {
@@ -126,18 +129,19 @@ static void compactLayout(void) {
             repaint = resetGraph = 1;
             meter_draw(db, 4096, 0);
             GdiFlush();
-            if (!plot.data || plot.stride != 800) {
+            if (!plot.data || plot.stride != w) {
                 expect("Layout: expected render surface", 0);
                 break;
             }
-            // x = 600 crosses the right channel, away from both sets of icons.
+            // Sample the right bar outside both button groups.
+            int x = px(width == 265 ? 166 : 600);
             for (int y = 0; y < panes[0].bottom; y++)
-                heights[on] += (plot.data[y * plot.stride + 600] & 0xffffff) == pixelValue(WHITE);
+                heights[on] += (plot.data[y * plot.stride + x] & 0xffffff) == pixelValue(WHITE);
         }
         printf("Constant RMS (%s): %d/%d lit pixels before/during hover\n",
                single ? "solo" : "column", heights[0], heights[1]);
         expect(single ? "Levels: solo bar height stable on hover" : "Levels: top bar visible on hover",
-               heights[0] > 0 && (single ? heights[1] == heights[0] : heights[1] > 0));
+               heights[0] > 0 && heights[1] == heights[0]);
     }
     releaseChrome();
     releaseCanvas();
@@ -153,7 +157,10 @@ int main(void) {
     fixedWave();
     colors();
     help();
-    compactLayout();
+    for (int step = 2; step <= 4; step++) {
+        compactLayout(800, step * .5);
+        compactLayout(265, step * .5);
+    }
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

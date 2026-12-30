@@ -925,7 +925,8 @@ void meter_draw(const double *db, size_t n, int fresh) {
             // between the controls instead of losing its entire height.
             int left = max(ax, px(w < px(320) ? 160 : 220));
             int right = min(ax + aw, w - px(96));
-            if (right - left >= px(24) && ah < px(148)) {
+            int minPair = ah < px(55) ? px(8) : px(24);
+            if (right - left >= minPair && ah < px(148)) {
                 ax = left;
                 aw = right - left;
             } else if (left > ax || right < ax + aw) {
