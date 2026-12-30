@@ -2,7 +2,7 @@
 
 A real-time visualizer for the sound playing on your desktop. Inspect frequencies, stereo width and levels without changing what you hear.
 
-**[0.1.1 · Early alpha](https://github.com/rashi-7623/compact-spectrum/releases/tag/v0.1.1-alpha)** · Windows and Linux · [MIT](LICENSE)
+**[0.1.2 · Early alpha](https://github.com/rashi-7623/compact-spectrum/releases/tag/v0.1.2-alpha)** · Windows · Linux 0.1.1 · [MIT](LICENSE)
 
 ![Compact Spectrum on Windows showing the spectrum, stereo field, spectrogram, waveform and a stereo level meter](docs/windows.png)
 
@@ -10,13 +10,13 @@ A real-time visualizer for the sound playing on your desktop. Inspect frequencie
 
 | Platform | Download for x86-64 | Start |
 | --- | --- | --- |
-| Windows 10 / 11 | [Portable ZIP](https://github.com/rashi-7623/compact-spectrum/releases/download/v0.1.1-alpha/compact-spectrum-0.1.1-alpha-windows-x64.zip) | Extract all files and open `Compact.exe`. |
+| Windows 10 / 11 | [Portable ZIP](https://github.com/rashi-7623/compact-spectrum/releases/download/v0.1.2-alpha/compact-spectrum-0.1.2-alpha-windows-x64.zip) | Extract all files and open `Compact.exe`. |
 | Ubuntu 22.04 / 24.04 | [Debian package](https://github.com/rashi-7623/compact-spectrum/releases/download/v0.1.1-alpha/compact-spectrum-0.1.1-alpha-linux-amd64.deb) | Open the package in your software installer, then launch **Compact Spectrum**. |
 | Other Linux desktops | [Portable archive](https://github.com/rashi-7623/compact-spectrum/releases/download/v0.1.1-alpha/compact-spectrum-0.1.1-alpha-linux-amd64.tar.gz) | Extract it and run `./compact-spectrum` inside the extracted folder. |
 
 Play audio through your default output, then press **S** to open settings. Press **Space** to freeze or resume the display.
 
-These builds are unsigned. [SHA-256 checksums](https://github.com/rashi-7623/compact-spectrum/releases/download/v0.1.1-alpha/SHA256SUMS.txt) are available for all three files. There is no macOS build yet.
+These builds are unsigned. Verify your download with the SHA-256 checksums for [Windows 0.1.2](https://github.com/rashi-7623/compact-spectrum/releases/download/v0.1.2-alpha/SHA256SUMS.txt) or [Linux 0.1.1](https://github.com/rashi-7623/compact-spectrum/releases/download/v0.1.1-alpha/SHA256SUMS.txt). There is no macOS build yet.
 
 <details>
 <summary>Linux setup and troubleshooting</summary>
@@ -44,9 +44,9 @@ If the graph stays flat, check that the player is using the system default outpu
 | 2 | Waveform | 6 | Oscilloscope |
 | 3 | Spectrogram | 7 | VU meter |
 
-**5** toggles the RMS and peak meter at the right edge. **Tab** toggles the toolbar. **S** opens settings on Windows or the meter menu on Linux.
+**5** toggles the RMS and peak meter. **Tab** toggles the toolbar. **S** opens settings on Windows or the meter menu on Linux.
 
-**Windows development build** · Hover over the graph for settings, pin, desktop placement, fit to width, layout and freeze. Drag the top edge to move the window, a graph to swap positions or a divider to resize. **F** fits the monitor width. **L** cycles grid, row and column. Up to eight meters can share the window. Right-click a meter to choose a palette, reverse it or edit three colors. Choose Shared to follow Appearance. Drag the top area to the screen edge for Windows Snap. The monitor icon opens a separate grid of eight placements with Free in the center.
+**Windows 0.1.2** · Hover over the graph for settings, pin, desktop placement, fit to width, layout and freeze. Drag the top edge to move the window, a graph to swap positions or a divider to resize. **F** fits the monitor width. **L** cycles grid, row and column. Up to eight meters can share the window. Right-click a meter to choose a palette, reverse it or edit three colors. Choose Shared to follow Appearance. Drag the top area to the screen edge for Windows Snap. The monitor icon opens a separate grid of eight placements with Free in the center.
 
 In **Meters**, use a switch to show a meter or select its name for advanced controls. **Layout** controls the grid and pane arrangement. **Placement** lets you pick a monitor, dock to an edge, move to a corner or return to **Free**. Dragging from the top releases a snapped window.
 
