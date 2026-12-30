@@ -349,6 +349,9 @@ static const char *panelHint(void) {
     if (r.value == &work.sensitivity)
         return "100% uses dB. Raise it to focus on recent levels and accent beats.";
     if (r.value == &work.traceMs) return "Limited by the last 8192 samples at the current sample rate.";
+    if (r.value == &work.traceChannel) return "Both keeps stereo peaks. Mix averages left and right.";
+    if (r.value == &work.traceGain) return "Raise gain to make the trace taller without changing volume.";
+    if (r.value == &work.traceFill) return "Fill the space between the trace and the center line.";
     if (r.kind == EQUALIZE) return "Reset the pane dividers without changing the meter order.";
     if (r.value == &layout.shape) return "Drag a graph to swap it. Drag its edge to resize it.";
     if (r.value == &opt.grid) return "Show reference lines on all graphs that support them.";
