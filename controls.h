@@ -1,6 +1,6 @@
 // Meter controls and bounds, shared by rendering and input.
 enum { METERS, COLORS, PLACEMENT, PRESETS, TAB_COUNT, TUNE = TAB_COUNT, DISPLAY };
-enum { VALUE, TOGGLE, CHOICES, SWATCHES, MEDIA, SIZES, PLACE, EXTRA, SLOTS, LOGIN, SCENE, GRADIENT };
+enum { VALUE, TOGGLE, CHOICES, SWATCHES, MEDIA, SIZES, PLACE, EQUALIZE, SLOTS, LOGIN, SCENE, GRADIENT };
 typedef struct {
     const char *title;
     int *value, min, max, logarithmic;
@@ -8,7 +8,7 @@ typedef struct {
     int kind, n;
     const char *names[7];
 } Row;
-static int tune, page;
+static int tune;
 #define SL(name, var, lo, hi, u) {name, &var, lo, hi, 0, u}
 #define HZ(name, var, lo, hi) {name, &var, lo, hi, 1, " Hz"}
 #define PICK(name, var, count, ...)                                                                          \
@@ -17,11 +17,14 @@ static int tune, page;
     }
 #define SWITCH(name, var) {name, &var, 0, 1, 0, 0, TOGGLE}
 #define ACTION(name, type) {name, 0, 0, 0, 0, 0, type}
-static Row meterRows[][7] = {
-    {PICK("Shape", style.spectrum, 3, "Filled", "Line", "Bars"),
+static Row meterRows[][15] = {
+    {SWITCH("Grid (all views)", opt.grid), PICK("Shape", style.spectrum, 3, "Filled", "Line", "Bars"),
      PICK("Color by", style.map, 2, "Level", "Frequency"), SL("Rise time", options.smooth, 0, 300, " ms"),
      SL("Decay", opt.release, 10, 160, " dB/s"), SL("Threshold", opt.gate, -120, 0, " dB"),
-     SWITCH("Peak markers", hold), SL("Spacing", opt.spacing, 3, 24, " px")},
+     SWITCH("Peak markers", hold), SL("Spacing", opt.spacing, 3, 24, " px"),
+     HZ("Low frequency", opt.low, 20, 19999), HZ("High frequency", opt.high, 21, 20000),
+     SL("Minimum level", opt.floor, -120, 0, " dB"), SL("Maximum level", opt.ceil, -96, 12, " dB"),
+     SWITCH("Peak readout", opt.info)},
     {PICK("Channels", style.waveChannels, 4, "L / R", "Left", "Right", "Split"),
      SL("History", style.waveMs, 250, 5000, " ms"),
      {"Fixed gain", &style.waveGain, 10, 3200, 1, "%"},
@@ -43,49 +46,45 @@ static Row meterRows[][7] = {
      {"Fixed gain", &style.scopeGain, 10, 3200, 1, "%"}},
     {SL("0 VU reference", style.vuReference, -30, -6, " dB"), SL("Averaging", style.vuTime, 50, 1500, " ms"),
      SL("Scale below zero", style.vuScale, 10, 40, " dB")}};
-static Row rangeRows[] = {HZ("Low frequency", opt.low, 20, 19999),
-                          HZ("High frequency", opt.high, 21, 20000),
-                          SL("Minimum level", opt.floor, -120, 0, " dB"),
-                          SL("Maximum level", opt.ceil, -96, 12, " dB"),
-                          SWITCH("Peak readout", opt.info),
-                          {0}};
-static Row displayRows[] = {PICK("Scale", display.live, 2, "Fixed", "Live"),
-                            {"Min. live gain", &display.minimum, 10, 3199, 1, "%"},
+static Row displayRows[] = {{"Min. live gain", &display.minimum, 10, 3199, 1, "%"},
                             {"Max. live gain", &display.maximum, 11, 3200, 1, "%"},
                             SL("Response", display.responseMs, 120, 2000, " ms"),
-                            SL("Color trim", display.colorTrim, -24, 24, " dB"),
-                            PICK("UI motion", animationMode, 3, "System", "On", "Off"),
                             {0}};
+static Row basics[] = {PICK("Scale", display.live, 2, "Fixed", "Live"),
+                       PICK("Layout", layout.shape, 3, "Grid", "Row", "Column"),
+                       ACTION("Pane sizes", EQUALIZE),
+                       SWITCH("Grid (all views)", opt.grid),
+                       SWITCH("Show labels", opt.labels),
+                       {0}};
 static Row colorRows[] = {
     PICK("Theme", opt.light, 2, "Dark", "Light"),
     PICK("Palette", opt.palette, 7, "Level", "Ice", "Fire", "Ember", "RGB", "Mono", "Edit"),
     ACTION("Gradient", GRADIENT),
-    ACTION("Custom colors", SWATCHES),
-    SWITCH("Grid", opt.grid),
-    SWITCH("Labels on expand", opt.labels),
-    ACTION("Background", MEDIA)};
+    SL("Color trim", display.colorTrim, -24, 24, " dB"),
+    ACTION("Background", MEDIA),
+    PICK("UI motion", animationMode, 3, "System", "On", "Off"),
+    {0}};
 static Row windowRows[] = {ACTION("Placement", PLACE),
                            ACTION("Window size", SIZES),
                            SL("Width", opt.width, 416, 7680, " px"),
                            SL("Height", opt.height, 104, 4320, " px"),
                            SL("Opacity", opt.opacity, 20, 100, "%"),
                            SWITCH("Transparent plot", opt.clear),
-                           SL("UI scale", opt.zoom, 80, 140, "%")};
+                           SL("UI scale", opt.zoom, 80, 140, "%"),
+                           {0}};
 static Row desktopRows[] = {ACTION("Placement", PLACE),
                             SL("Desktop opacity", style.desktopOpacity, 10, 100, "%"),
                             SWITCH("Protect icons", style.iconSafe),
                             SL("Screen inset", style.desktopMargin, 0, 100, " px"),
                             {0}};
-static Row presetRows[] = {ACTION("Quick setup", SCENE),     ACTION("Extra view 1", EXTRA),
-                           ACTION("Extra view 2", EXTRA),    ACTION("Extra view 3", EXTRA),
-                           SWITCH("Edge meter", opt.meters), ACTION("My presets", SLOTS),
-                           ACTION("Start at sign-in", LOGIN)};
+static Row presetRows[] = {
+    ACTION("Quick setup", SCENE), ACTION("My presets", SLOTS), ACTION("Start at sign-in", LOGIN), {0}};
 static Row *rowsFor(int section, int desktop) {
     switch (section) {
     case DISPLAY:
         return displayRows;
     case TUNE:
-        return tune == SPECTRUM && page ? rangeRows : meterRows[tune];
+        return meterRows[tune];
     case COLORS:
         return colorRows;
     case PLACEMENT:

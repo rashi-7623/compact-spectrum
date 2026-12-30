@@ -156,6 +156,13 @@ static void drawStereo(int l, int t, int w, int h, uint32_t grid, const double *
     int end = traceFrames - min(lag, traceFrames - span);
     int stride = max(1, (span + 2499) / 2500);
     int first = end - span;
+    if (display.live) {
+        // Limit overshoot during the Live response without rescaling Fixed mode.
+        double strongest = 0;
+        for (int i = first; i < end; i++)
+            strongest = fmax(strongest, fmax(fabs(trace[i * 2]), fabs(trace[i * 2 + 1])));
+        if (strongest * gain > 1.) gain = 1. / strongest;
+    }
     int phase = (traceEnd % stride + first % stride + stride - traceFrames % stride) % stride;
     int size = style.stereoPoint;
     for (int i = first + (stride - phase) % stride; i < end; i += stride) {
@@ -202,12 +209,8 @@ static void drawLevels(int l, int t, int w, int h, uint32_t grid, const double *
         int fill = round(height * unit(1 - db / style.rmsFloor));
         plotBox(x - bar / 2, t, bar, height, grid);
         for (int i = 0; i < fill; i += step) {
-            double level = style.rmsFloor * (1. - (double)i / height);
             int size = min(fill - i, max(1, step - 1));
-            uint32_t ink = level >= -3    ? rgb8(255, 64, 70)
-                           : level >= -12 ? rgb8(246, 185, 43)
-                           : opt.light    ? rgb8(0, 165, 118)
-                                          : rgb8(52, 220, 154);
+            uint32_t ink = color(.28 + .72 * (i + size) / (double)height);
             plotBox(x - bar / 2, bottom - i - size, bar, size, ink);
         }
         if (style.rmsPeaks && peakDb > style.rmsFloor) {

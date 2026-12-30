@@ -10,8 +10,8 @@ typedef struct {
     int grid, meters, info, labels, zoom, width, height, peak, pinned;
     uint32_t start, end;
 } Settings;
-static const Settings defaults = {0, 0, 100, 0, 20,  20000, -96, 0, -120, 6,        55,
-                                  1, 1, 0,   1, 100, 990,   345, 1, 0,    0xcddd0f, 0xff63a9};
+static const Settings defaults = {0, 5, 100, 0, 20, 20000, -96, 0, -120, 6,       120,
+                                  1, 1, 0,   1, 80, 1747,  797, 1, 1,    1711872, 6373631};
 static Settings opt;
 
 static Visual style;
@@ -21,7 +21,31 @@ typedef struct {
 } Options;
 static const Options standard = {0, 0, 0, {0, 0, 0}};
 static Options options = {0, 0, 0, {0, 0, 0}};
-static int meterList[4], meterCount;
+static const Options studio = {0, 0, 0, {STEREO + 1, SPECTROGRAM + 1, WAVEFORM + 1}};
+enum { TILES, ACROSS, DOWN, MAX_PANES = 6 };
+typedef struct {
+    int shape, tail[2];
+    // Per-mille positions. Zero means equal spacing.
+    int horizontal[5], vertical[5], columns[3], rows[2];
+} Arrangement;
+static Arrangement layout;
+static int meterList[MAX_PANES], meterCount;
+static int *extraSlot(int n) { return n < 3 ? &options.extra[n] : &layout.tail[n - 3]; }
+static void equalize(void) {
+    memset(layout.horizontal, 0, sizeof layout.horizontal);
+    memset(layout.vertical, 0, sizeof layout.vertical);
+    memset(layout.columns, 0, sizeof layout.columns);
+    memset(layout.rows, 0, sizeof layout.rows);
+}
+static int validLayout(Arrangement v) {
+    if ((unsigned)v.shape > DOWN || (unsigned)v.tail[0] > MODE_COUNT || (unsigned)v.tail[1] > MODE_COUNT)
+        return 0;
+    for (int i = 0; i < 5; i++)
+        if ((unsigned)v.horizontal[i] > 1000 || (unsigned)v.vertical[i] > 1000 ||
+            (i < 3 && (unsigned)v.columns[i] > 1000) || (i < 2 && (unsigned)v.rows[i] > 1000))
+            return 0;
+    return 1;
+}
 // Legacy layouts used one whole grid cell for the level meter.
 // Preserve all other plots, choosing the first remaining plot as primary.
 static int migrateLevels(void) {
@@ -47,8 +71,9 @@ static int migrateLevels(void) {
 static void selectMeters(void) {
     meterCount = 1;
     meterList[0] = mode;
-    for (int i = 0; i < 3; i++) {
-        int id = options.extra[i] - 1;
+    for (int i = 0; i < MAX_PANES - 1; i++) {
+        int id = *extraSlot(i) - 1;
+        if (id == LEVELS) continue;
         if (id < 0 || id >= MODE_COUNT) continue;
         int j = 0;
         while (j < meterCount && meterList[j] != id)
@@ -60,6 +85,28 @@ static int showing(int id) {
     for (int i = 0; i < meterCount; i++)
         if (meterList[i] == id) return 1;
     return 0;
+}
+static void commitOrder(void) {
+    mode = (MeterMode)meterList[0];
+    for (int i = 1; i < MAX_PANES; i++)
+        *extraSlot(i - 1) = i < meterCount ? meterList[i] + 1 : 0;
+}
+static void flipMeter(int id) {
+    if (id == LEVELS) {
+        opt.meters = !opt.meters;
+        return;
+    }
+    selectMeters();
+    if (showing(id)) {
+        if (meterCount == 1) return;
+        int j = 0;
+        for (int i = 0; i < meterCount; i++)
+            if (meterList[i] != id) meterList[j++] = meterList[i];
+        meterCount = j;
+    } else if (meterCount < MAX_PANES)
+        meterList[meterCount++] = id;
+    equalize();
+    commitOrder();
 }
 static int validOptions(Options v) {
     for (int i = 0; i < 3; i++)

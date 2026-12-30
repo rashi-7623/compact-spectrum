@@ -4,8 +4,7 @@ static WCHAR startupPath[MAX_PATH];
 static BOOL startsAtLogin;
 static void checkStartup(void) {
     WCHAR dir[MAX_PATH];
-    if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_STARTUP, NULL, 0, dir)) &&
-        lstrlenW(dir) < MAX_PATH - 26) {
+    if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_STARTUP, NULL, 0, dir)) && lstrlenW(dir) < MAX_PATH - 26) {
         lstrcpyW(startupPath, dir);
         lstrcatW(startupPath, L"\\Compact Spectrum.lnk");
         startsAtLogin = GetFileAttributesW(startupPath) != INVALID_FILE_ATTRIBUTES;
@@ -39,8 +38,7 @@ static void changeStartup(int on) {
                     L"Compact Spectrum", MB_YESNO | MB_DEFBUTTON2) != IDYES)
         return;
     if (!*startupPath || !(on ? addShortcut() : DeleteFileW(startupPath)))
-        MessageBoxW(panel, L"Could not update your Startup shortcut.", L"Compact Spectrum",
-                    MB_ICONERROR);
+        MessageBoxW(panel, L"Could not update your Startup shortcut.", L"Compact Spectrum", MB_ICONERROR);
     checkStartup();
 }
 
@@ -67,7 +65,8 @@ static void preset(int save) {
         p.primary = mode;
         lstrcpyW(p.path, background);
         if (!*ini || !WritePrivateProfileStructW(L"Presets", slots[slot], &p, sizeof p, ini) ||
-            !WritePrivateProfileStructW(L"PresetDisplay",slots[slot],&display,sizeof display,ini) ||
+            !WritePrivateProfileStructW(L"PresetLayout", slots[slot], &layout, sizeof layout, ini) ||
+            !WritePrivateProfileStructW(L"PresetDisplay", slots[slot], &display, sizeof display, ini) ||
             !WritePrivateProfileStructW(L"PresetVisuals", slots[slot], &style, sizeof style, ini))
             MessageBoxW(panel, L"Could not save the preset.", L"Compact Spectrum", MB_ICONERROR);
         else
@@ -76,8 +75,7 @@ static void preset(int save) {
     }
     if (!found || !validSettings(p.settings) || !validOptions(p.options) ||
         (unsigned)p.primary >= MODE_COUNT) {
-        MessageBoxW(panel, L"Save a preset to this slot first.", L"Compact Spectrum",
-                    MB_ICONINFORMATION);
+        MessageBoxW(panel, L"Save a preset to this slot first.", L"Compact Spectrum", MB_ICONINFORMATION);
         return;
     }
     p.path[2047] = 0;
@@ -92,13 +90,19 @@ static void preset(int save) {
                 : automatic;
     opt = p.settings;
     Display saved;
-    if (GetPrivateProfileStructW(L"PresetDisplay",slots[slot],&saved,sizeof saved,ini) && displayValid(saved))
+    if (GetPrivateProfileStructW(L"PresetDisplay", slots[slot], &saved, sizeof saved, ini) &&
+        displayValid(saved))
         display = saved;
     else {
         display = FIXED_DISPLAY;
         upgradeVisual();
     }
     hold = opt.peak;
+    Arrangement savedLayout;
+    layout = GetPrivateProfileStructW(L"PresetLayout", slots[slot], &savedLayout, sizeof savedLayout, ini) &&
+                     validLayout(savedLayout)
+                 ? savedLayout
+                 : (Arrangement){0};
     options = p.options;
     mode = (MeterMode)p.primary;
     migrateLevels();

@@ -7,7 +7,7 @@ static GtkWidget *window, *canvas, *menu;
 static cairo_surface_t *image;
 static const int palettes[] = {0, 1, 2, 5, 6, 3};
 static const char *names[] = {"Level", "Ice", "Fire", "Ember", "RGB", "Mono"};
-static int palette;
+static int palette=3;
 
 static void preferences(gboolean save) {
     char *dir = g_build_filename(g_get_user_config_dir(), "compact-spectrum", NULL);
@@ -192,7 +192,7 @@ int main(int argc, char **argv) {
     window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_window_set_title(GTK_WINDOW(window), "Compact Spectrum");
     gtk_window_set_icon_name(GTK_WINDOW(window), "compact-spectrum");
-    gtk_window_set_default_size(GTK_WINDOW(window), opt.width, opt.height);
+    gtk_window_set_default_size(GTK_WINDOW(window), 990, 345);
     canvas = gtk_drawing_area_new();
     gtk_widget_set_size_request(canvas, 300, 108);
     gtk_container_add(GTK_CONTAINER(window), canvas);

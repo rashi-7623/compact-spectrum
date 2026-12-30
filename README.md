@@ -46,7 +46,11 @@ If the graph stays flat, check that the player is using the system default outpu
 
 **5** toggles the RMS and peak meter at the right edge. **Tab** opens the controls. **S** opens settings on Windows or the meter menu on Linux.
 
-**Windows** supports up to four simultaneous views, custom palettes, presets, media backgrounds and desktop placement. Hover over a setting for help. Use **Ctrl + Alt + M** or the tray icon to leave desktop mode.
+**Windows development build** · Hover over the graph for settings, pin, desktop placement and fit to width. Expand the arrow for layout and freeze. Drag the top edge to move the window, a graph to swap positions or a divider to resize. **F** fits the monitor width. **L** cycles grid, row and column. Up to six graphs can share the window, with RMS and peak levels along the right edge.
+
+In **Meters**, use a switch to show a meter or select its name for advanced controls. **Layout & grid** jumps to the shared display options. Fixed gain at 100% matches 1000% in earlier builds. Live follows peaks automatically.
+
+**D** switches to desktop mode. Hover over an exposed part of the desktop for window, settings and close controls. **Ctrl + Alt + M** or the tray menu returns to window mode.
 
 **Linux** shows one main view plus the optional stereo meter. Use **C** to cycle palettes, **T** for the theme, **G** for the grid, **H** for spectrum peaks and **L** for live scaling. Preferences are saved on exit.
 

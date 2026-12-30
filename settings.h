@@ -6,20 +6,39 @@ static int tab = 0, drag = -1, focused = -1, editing = -1;
 static HWND input;
 static WNDPROC editProc;
 #include "controls.h"
-static const char *tabs[] = {"Meters", "Colors", "Placement", "Presets"};
+static const char *tabs[] = {"Meters", "Appearance", "Placement", "Presets"};
+static int scrollY, scrollDrag = -1;
 static int rowCount(void) {
-    if (tab == METERS) return MODE_COUNT + 1;
-    Row *items = rowsFor(tab, locked);
+    if (tab == METERS) return MODE_COUNT + 5;
+    Row *rows = rowsFor(tab, locked);
     int n = 0;
-    while (n < 7 && items[n].title)
+    while (rows[n].title)
         n++;
+    if (tab == TUNE && tune == WAVEFORM && display.waveLinear) n--;
     return n;
 }
-static int rowY(int i) { return tab == TUNE ? 109 + 44 * i : 67 + 49 * i; }
+static int listTop(void) { return tab == TUNE ? 101 : 51; }
+static int rawY(int i) {
+    if (tab == METERS) return i < 7 ? 62 + i * 39 : 367 + (i - 7) * 48;
+    if (tab == TUNE) return 115 + i * 46;
+    return 67 + i * 49;
+}
+static int rowY(int i) { return rawY(i) - scrollY; }
+static int scrollMax(void) { return max(0, rawY(rowCount() - 1) + 44 - 405); }
+static void scrollTo(int y) {
+    scrollY = max(0, min(y, scrollMax()));
+    InvalidateRect(panel, NULL, FALSE);
+}
+static int gainFactor(Row r) {
+    return r.value == &style.waveGain || r.value == &style.stereoZoom || r.value == &style.scopeGain ||
+                   r.value == &display.minimum || r.value == &display.maximum
+               ? 10
+               : 1;
+}
 static Row editRow, dragRow;
 static int clamp(int x, int lo, int hi) { return max(lo, min(x, hi)); }
 static Row rowAt(int i) {
-    Row r = rowsFor(tab, locked)[i];
+    Row r = tab == METERS ? basics[i - MODE_COUNT] : rowsFor(tab, locked)[i];
     if (r.value == &display.minimum) r.max = display.maximum - 1;
     if (r.value == &display.maximum) r.min = display.minimum + 1;
     if (r.value == &style.heatLow) r.max = style.heatHigh - 1;
@@ -40,6 +59,7 @@ static void refresh(void) {
 static void setValue(Row r, int v) {
     if (!r.value) return;
     *r.value = clamp(v, r.min, r.max);
+    if (r.value == &display.waveLinear) scrollTo(scrollY);
     if (r.value == &opt.zoom) fonts();
     if (r.value == &opt.zoom || r.value == &opt.width || r.value == &opt.height)
         resizeMain(opt.width, opt.height);
@@ -59,7 +79,7 @@ static void finishEdit(int commit) {
     GetWindowTextA(input, s, sizeof s);
     long v = strtol(s, &end, 10);
     ShowWindow(input, SW_HIDE);
-    if (commit && end != s && !*end) setValue(editRow, (int)v);
+    if (commit && end != s && !*end) setValue(editRow, clamp((int)v, -99999, 99999) * gainFactor(editRow));
     InvalidateRect(panel, NULL, FALSE);
 }
 static LRESULT CALLBACK handleEdit(HWND h, UINT m, WPARAM wp, LPARAM lp) {
@@ -81,14 +101,14 @@ static void segment(int x, int y, int width, const char *s, int active) {
 // Device-independent coordinates shared by painting and input.
 #include "tools.h"
 // Shared feedback for pointer and keyboard input. Repaint only while in motion.
-static Motion switches[8], navMotion, meterMotion, entrance, choices[7];
+static Motion switches[16], navMotion, entrance, choices[16];
 static int slideDirection;
 static double panelTime;
 static void switchControl(int idx, const void *key, int on, int cy) {
     double t = glide(&switches[idx], key, !!on, panelTime, uiMotion, &panelMoving);
     COLORREF track = uiTint(opt.light ? RGB(185, 185, 185) : RGB(78, 78, 78),
                             opt.light ? RGB(0, 168, 116) : RGB(20, 192, 141), t);
-    int x = pt(tab == METERS ? 348 : 419), y = pt(cy - 13);
+    int x = pt(tab == METERS && idx < MODE_COUNT ? 362 : 419), y = pt(cy - 13);
     int size = pt(22), left = x + pt(2) + (int)round(t * pt(20));
     pill(x, y, pt(46), pt(26), track);
     pill(left, y + pt(3), size, size, uiTint(track, RGB(0, 0, 0), .26));
@@ -151,24 +171,28 @@ static void animatedChoices(Motion *motion, int *value, const char **names, int 
         centeredText(pt((int)round(start + width * (j + .5) - 2)), pt(y + 15), textFont,
                      j == choiceIndex(value) ? WHITE : DIM, names[j], TA_CENTER);
 }
+static int hoveredRow = -1, keyboardFocus, hoverX;
 static void paintModes(void) {
-    double pos = glide(&meterMotion, &mode, mode, panelTime, uiMotion, &panelMoving);
-    pill(pt(18), pt(58) + (int)round(pt(39) * pos), pt(450), pt(37),
-         opt.light ? RGB(231, 231, 231) : RGB(38, 38, 38));
+    selectMeters();
     for (int i = 0; i < MODE_COUNT; i++) {
-        int top = 58 + i * 39;
-        int selected = (int)mode == i;
-        meterGlyph(i, top + 19, selected ? GREEN : WHITE);
-        centeredText(pt(70), pt(top + 19), textFont, WHITE, modes[i], 0);
-        centeredText(pt(197), pt(top + 19), textFont, selected ? WHITE : DIM, descriptions[i], 0);
-        if (i == LEVELS) switchControl(i, &opt.meters, opt.meters, top + 19);
-        chevron(pt(443), pt(top + 19), pt(5), 0, pt(2), selected ? GREEN : DIM);
+        int cy = rowY(i) + 15;
+        int on = i == LEVELS ? opt.meters : showing(i);
+        if (hoveredRow == i)
+            pill(pt(12), pt(cy - 20), pt(459), pt(40), opt.light ? RGB(234, 234, 234) : RGB(37, 37, 37));
+        meterGlyph(i, cy, on ? WHITE : DIM);
+        centeredText(pt(68), pt(cy), textFont, on ? WHITE : DIM, modes[i], 0);
+        centeredText(pt(199), pt(cy), textFont, DIM, descriptions[i], 0);
+        switchControl(i, modes[i], on, cy);
+        chevron(pt(448), pt(cy), pt(5), 0, pt(2), DIM);
     }
-    box(pt(18), pt(342), pt(450), 1, opt.light ? RGB(215, 215, 215) : RGB(55, 55, 55));
-    centeredText(pt(20), pt(371), textFont, WHITE, "Scale", 0);
-    static Motion scaleChoice;
-    animatedChoices(&scaleChoice, &display.live, (const char *[]){"Fixed", "Live"}, 2, 356, 156, 402);
-    chevron(pt(443), pt(371), pt(5), 0, pt(2), DIM);
+    int y = rowY(7) - 27;
+    box(pt(20), pt(y - 9), pt(443), 1, opt.light ? RGB(221, 221, 221) : RGB(47, 47, 47));
+    centeredText(pt(21), pt(y + 8), textFont, DIM, "Display", 0);
+    if (!scrollY) {
+        centeredText(pt(439), pt(y + 8), textFont, DIM, "Layout & grid", TA_RIGHT);
+        POINT down[] = {{pt(446), pt(y + 6)}, {pt(451), pt(y + 11)}, {pt(456), pt(y + 6)}};
+        stroke(down, 3, DIM, pt(2));
+    }
 }
 static void choiceGroup(int y, int n, const char **names, int chosen) {
     for (int j = 0; j < n; j++) {
@@ -177,8 +201,41 @@ static void choiceGroup(int y, int n, const char **names, int chosen) {
         segment(x, y, start + (468 - start) * (j + 1) / n - x, names[j], chosen == j);
     }
 }
+static void settingGlyph(const int *value, int cy) {
+    int x = pt(29), y = pt(cy), r = pt(8), w = pt(2);
+    if (value == &opt.light) {
+        if (opt.light) {
+            pill(x - pt(4), y - pt(4), pt(8), pt(8), WHITE);
+            for (int i = 0; i < 8; i++)
+                pill(x + round(cos(i * .785398) * r) - pt(1), y + round(sin(i * .785398) * r) - pt(1), w, w,
+                     WHITE);
+        } else {
+            pill(x - r, y - r, r * 2, r * 2, WHITE);
+            pill(x - pt(3), y - pt(10), pt(14), pt(14), BG);
+        }
+    } else if (value == &display.live) {
+        if (display.live) {
+            POINT a[] = {{x - r, y},         {x - pt(4), y}, {x - pt(2), y - r},
+                         {x + pt(2), y + r}, {x + pt(4), y}, {x + r, y}};
+            stroke(a, 6, WHITE, w);
+        } else {
+            pill(x - pt(5), y - r, pt(10), pt(12), WHITE);
+            pill(x - pt(3), y - r + w, pt(6), pt(10), BG);
+            pill(x - pt(7), y - pt(1), pt(14), pt(9), WHITE);
+            box(x - pt(1), y + w, w, pt(3), BG);
+        }
+    } else {
+        POINT a[] = {{x - r, y - r}, {x + r, y - r}, {x + r, y + r}, {x - r, y + r}, {x - r, y - r}};
+        stroke(a, 5, DIM, w);
+        if (value != &layout.shape || layout.shape != DOWN) box(x - pt(1), y - r, w, 2 * r, DIM);
+        if (value != &layout.shape || layout.shape != ACROSS) box(x - r, y - pt(1), 2 * r, w, DIM);
+    }
+}
 static void paintRow(Row row, int y, int idx) {
-    centeredText(pt(20), pt(y + 15), textFont, WHITE, row.title, 0);
+    int icon = row.value == &opt.grid || row.value == &display.live || row.value == &opt.light ||
+               row.value == &layout.shape;
+    if (icon) settingGlyph(row.value, y + 15);
+    centeredText(pt(icon ? 51 : 20), pt(y + 15), textFont, WHITE, row.title, 0);
     switch (row.kind) {
     case VALUE: {
         int val = clamp(*row.value, row.min, row.max);
@@ -194,20 +251,22 @@ static void paintRow(Row row, int y, int idx) {
         pill(pt(164 + length - radius), pt(y + 15 - radius), pt(radius * 2), pt(radius * 2),
              RGB(255, 255, 255));
         char number[32];
-        sprintf(number, "%d%s", val, row.suffix);
+        sprintf(number, "%d%s", (int)round(val / (double)gainFactor(row)), row.suffix);
         if (row.value == &opt.gate && val == -120) strcpy(number, "Off");
         segment(382, y, 86, number, 0);
         break;
     }
     case CHOICES: {
-        animatedChoices(&choices[idx], row.value, row.names, row.n, y, row.n == 7 ? 101 : 156, 468);
+        animatedChoices(&choices[idx], row.value, row.names, row.n, y, row.n == 7 ? 101 : 156,
+                        row.value == &display.live ? 405 : 468);
+        if (row.value == &display.live) chevron(pt(448), pt(y + 15), pt(5), 0, pt(2), DIM);
         break;
     }
     case SCENE:
-        choiceGroup(y, 4, (const char *[]){"Auto", "Studio", "Ambient", "Live"}, -1);
+        choiceGroup(y, 4, (const char *[]){"Default", "Studio", "Ambient", "Live"}, -1);
         break;
     case SIZES:
-        choiceGroup(y, 3, (const char *[]){"Strip", "Default", "Wide"}, -1);
+        choiceGroup(y, 3, (const char *[]){"Strip", "Compact", "Default"}, -1);
         break;
     case TOGGLE:
         switchControl(idx, row.value, *row.value, y + 15);
@@ -238,12 +297,9 @@ static void paintRow(Row row, int y, int idx) {
         segment(156, y, 192, *background ? "Replace..." : "Choose...", mediaShown());
         segment(348, y, 120, "Remove", 0);
         break;
-    case EXTRA: {
-        int value = options.extra[idx - 1];
-        segment(156, y, 312, value ? modes[value - 1] : "Off", value != 0);
-        label(pt(442), pt(y + 4), textFont, DIM, "...", TA_CENTER);
+    case EQUALIZE:
+        segment(156, y, 312, "Equal sizes", 0);
         break;
-    }
     case SLOTS:
         for (int k = 0; k < 3; k++)
             segment(156 + 44 * k, y, 44, ((const char *[]){"1", "2", "3"})[k], slot == k);
@@ -253,18 +309,17 @@ static void paintRow(Row row, int y, int idx) {
     }
 }
 // Pointer help is transient. It never changes the keyboard selection.
-static int hoveredRow = -1, keyboardFocus;
+
 static int hintAt(int x, int y) {
-    if (x < 16 || x >= 470) return -1;
-    if (tab == METERS) return y >= 58 && y < 331 ? (y - 58) / 39 : y >= 350 && y <= 395 ? 7 : -1;
+    if (y < listTop() || y >= 405 || x < 16 || x >= 470) return -1;
     for (int i = 0; i < rowCount(); i++)
         if (y >= rowY(i) - 4 && y <= rowY(i) + 34) return i;
     return -1;
 }
 static const char *panelHint(void) {
     int i = hoveredRow >= 0 ? hoveredRow : focused;
-    static const char *overview[] = {"Choose a meter. The arrow opens its settings.",
-                                     "Pick a palette or edit your own gradient.",
+    static const char *overview[] = {"Switch meters on or off. Open a row for advanced settings.",
+                                     "Choose a palette. Edit opens the custom color picker.",
                                      "Choose a window or lock the graph to your desktop.",
                                      "Choose a starting layout or save your own.",
                                      "Point to a setting to see how it works.",
@@ -278,18 +333,30 @@ static const char *panelHint(void) {
                                    "See the shape of the signal over a few milliseconds.",
                                    "A slower needle shows the average signal level.",
                                    "Fixed keeps the scale steady. Live follows peaks."};
-    if (tab == METERS) return meters[i];
-    if (tab == PRESETS && i == 5 && focused == 5) return presetHint;
+    if (tab == METERS && i < MODE_COUNT) {
+        if (i != LEVELS && meterCount == 1 && showing(i))
+            return "Keep one graph visible. Enable another before removing it.";
+        return meters[i];
+    }
+    if (tab == PRESETS && i == 1 && focused == 1) return presetHint;
     Row r = rowAt(i);
-    if (r.kind == EXTRA) return "Show another meter alongside the main view.";
+    if (r.kind == EQUALIZE) return "Reset the pane dividers without changing the meter order.";
+    if (r.value == &layout.shape) return "Drag a graph to swap it. Drag its edge to resize it.";
+    if (r.value == &opt.grid) return "Show reference lines on all graphs that support them.";
+    if (r.value == &opt.labels) return "Show axis labels with the quick controls.";
     if (r.value == &style.heatLow || r.value == &opt.low) return "The lowest frequency shown, in hertz.";
     if (r.value == &style.heatHigh || r.value == &opt.high) return "The highest frequency shown, in hertz.";
     if (r.value == &style.scopeChannel) return "Both overlays the channels. Mix combines them into one.";
     if (r.value == &style.waveChannels) return "L / R shows left above the line and right below.";
     if (r.value == &style.waveColor) return "Use color to show loudness or the age of the sound.";
-    if (r.value == &style.heatScale) return "Log gives low frequencies more room. Linear spaces Hz evenly.";
+    if (r.value == &style.heatScale)
+        return hoverX < 156    ? "Log spaces octaves evenly. Linear spaces Hz. Mel follows pitch."
+               : hoverX >= 364 ? "Mel follows perceived pitch, with more room for low tones."
+               : hoverX >= 260 ? "Linear gives every 100 Hz the same amount of space."
+                               : "Log gives each octave equal space, making bass easier to see.";
     if (r.value == &opt.floor) return "The quietest level visible at the bottom of the plot.";
-    if (r.value == &display.live) return meters[7];
+    if (r.value == &display.live)
+        return hoverX > 405 ? "Advanced: adjust the speed and limits of Live scaling." : meters[7];
     if (r.value == &style.scopeGain || r.value == &style.waveGain || r.value == &style.stereoZoom)
         return display.live ? "Switch to Fixed to use this gain. Live adjusts it for you."
                             : "Resize the graph without changing playback volume.";
@@ -297,7 +364,7 @@ static const char *panelHint(void) {
         const char *name, *help;
     } hints[] = {{"Theme", "Choose a light or dark background for the app."},
                  {"Palette", "Choose a color scheme. Edit opens your custom colors."},
-                 {"Gradient", "Select a color stop to adjust the transition."},
+                 {"Gradient", "Preview the palette. Choose Edit to customize colors."},
                  {"Custom colors", "Set the start, optional midpoint and end colors."},
                  {"Grid", "Show reference lines behind the graph."},
                  {"Labels on expand", "Show values while the quick controls are open."},
@@ -331,9 +398,9 @@ static const char *panelHint(void) {
                  {"Maximum level", "Set the top of the level scale."},
                  {"Peak readout", "Show the strongest frequency and level when expanded."},
                  {"History", "Show more or less time in the same width."},
-                 {"Amplitude", "dB reveals quiet detail. Linear shows raw amplitude."},
+                 {"Amplitude", "Linear follows peaks. dB makes quiet sounds more visible."},
                  {"dB floor", "Hide sounds below this level on the dB scale."},
-                 {"Color map", "Use Ember or the palette from Colors."},
+                 {"Color map", "Use Ember or the palette from Appearance."},
                  {"Column time", "Shorter times move the image faster."},
                  {"Gain", "Brighten quiet details in the spectrogram."},
                  {"Projection", "Fan opens upward. XY plots left against right."},
@@ -376,7 +443,7 @@ static void paintPanel(HWND h) {
         if (tab >= TUNE) {
             chevron(pt(27), pt(24), -pt(5), 0, pt(2), GREEN);
             centeredText(pt(44), pt(24), textFont, GREEN, "Meters", 0);
-            centeredText(pt(243), pt(24), textFont, WHITE, tab == DISPLAY ? "Display" : "Advanced",
+            centeredText(pt(243), pt(24), textFont, WHITE, tab == DISPLAY ? "Live scale" : "Advanced",
                          TA_CENTER);
         } else {
             pill(pt(12), pt(5), pt(462), pt(38), opt.light ? RGB(235, 235, 235) : RGB(27, 27, 27));
@@ -390,28 +457,32 @@ static void paintPanel(HWND h) {
             glide(&entrance, &entrance, 1, panelTime, uiMotion && editing < 0 && drag < 0, &panelMoving);
         int shift = (int)round(pt(11) * slideDirection * (1 - reveal));
         SetViewportOrgEx(dc, shift, 0, NULL);
-        if (tab == METERS)
-            paintModes();
-        else {
-            if (tab == TUNE) {
-                meterGlyph(tune, 76, WHITE);
-                centeredText(pt(70), pt(76), textFont, WHITE, modes[tune], 0);
-                if (!tune) segment(216, 61, 133, page ? "Display" : "Range", page);
-                segment(357, 61, 55, "", 0);
-                chevron(pt(382), pt(76), -pt(5), 0, pt(2), WHITE);
-                segment(412, 61, 55, "", 0);
-                chevron(pt(437), pt(76), pt(5), 0, pt(2), WHITE);
-            }
-            for (int i = 0; i < rowCount(); i++)
-                paintRow(rowAt(i), rowY(i), i);
+        if (tab == TUNE) {
+            meterGlyph(tune, 76, WHITE);
+            centeredText(pt(70), pt(76), textFont, WHITE, modes[tune], 0);
+            chevron(pt(382), pt(76), -pt(5), 0, pt(2), WHITE);
+            chevron(pt(437), pt(76), pt(5), 0, pt(2), WHITE);
         }
+        scrollY = min(scrollY, scrollMax());
+        int clip = SaveDC(dc);
+        IntersectClipRect(dc, 0, pt(listTop()), pt(486), pt(405));
+        if (tab == METERS) paintModes();
+        for (int i = tab == METERS ? MODE_COUNT : 0; i < rowCount(); i++)
+            paintRow(rowAt(i), rowY(i), i);
         if (keyboardFocus && focused >= 0 && focused < rowCount()) {
-            int y = tab == METERS ? (focused == 7 ? 356 : 62 + 39 * focused) : rowY(focused);
+            int y = rowY(focused);
             RECT rect = {pt(13), pt(y - 3), pt(472), pt(y + 33)};
             DrawFocusRect(dc, &rect);
         }
+        RestoreDC(dc, clip);
         SetViewportOrgEx(dc, 0, 0, NULL);
-        if (tab == COLORS && *background && (hoveredRow == 6 || (hoveredRow < 0 && focused == 6))) {
+        if (scrollMax()) {
+            int track = 405 - listTop(), thumb = track * track / (track + scrollMax());
+            int top = listTop() + scrollY * (track - thumb) / scrollMax();
+            pill(pt(477), pt(top), pt(4), pt(thumb), opt.light ? RGB(175, 175, 175) : RGB(86, 86, 86));
+        }
+        box(pt(18), pt(407), pt(450), 1, opt.light ? RGB(213, 213, 213) : RGB(51, 51, 51));
+        if (tab == COLORS && *background && (hoveredRow == 4 || (hoveredRow < 0 && focused == 4))) {
             RECT path = {pt(19), pt(417), pt(466), pt(443)};
             SetTextAlign(dc, TA_LEFT);
             SetTextColor(dc, DIM);
@@ -419,11 +490,7 @@ static void paintPanel(HWND h) {
             DrawTextW(dc, background, -1, &path, DT_PATH_ELLIPSIS | DT_SINGLELINE | DT_NOPREFIX);
         } else
             label(pt(20), pt(418), textFont, DIM, panelHint(), 0);
-        segment(18, 458, 111,
-                tab == TUNE      ? "Reset meter"
-                : tab == DISPLAY ? "Reset display"
-                                 : "Reset view",
-                0);
+        segment(18, 458, 111, tab == TUNE ? "Reset meter" : tab == DISPLAY ? "Reset scale" : "Reset view", 0);
         if (saveFailed) centeredText(pt(241), pt(473), textFont, DIM, "Save failed", TA_CENTER);
         segment(363, 458, 105, "Done", 1);
     }
@@ -434,13 +501,15 @@ static void paintPanel(HWND h) {
 static void slide(int x) {
     Row r = dragRow;
     double f = clamp(x - 164, 0, 204) / 204.;
-    setValue(r, round(r.logarithmic ? r.min * pow((double)r.max / r.min, f) : r.min + (r.max - r.min) * f));
+    int unit = gainFactor(r);
+    double value = r.logarithmic ? r.min * pow((double)r.max / r.min, f) : r.min + (r.max - r.min) * f;
+    setValue(r, unit * round(value / unit));
 }
 static void selectSection(int id) {
     finishEdit(1);
     drag = -1;
     focused = -1;
-    page = 0;
+    scrollY = 0;
     if (tab >= TUNE) navMotion.key = NULL;
     if (tab != id || !IsWindowVisible(panel)) {
         slideDirection = id > tab ? 1 : -1;
@@ -457,7 +526,8 @@ static void resetMeter(void) {
         opt.high = 20000;
         opt.floor = -96;
         opt.ceil = 0;
-        opt.release = 55;
+        opt.release = defaults.release;
+        opt.grid = defaults.grid;
         opt.spacing = 6;
         opt.gate = -120;
         hold = 1;
@@ -476,10 +546,16 @@ static void scene(int id) {
     display = FIXED_DISPLAY;
     style = automatic;
     options = standard;
+    layout = (Arrangement){0};
     changeMode(SPECTRUM);
     resetMeter();
     opt.grid = id != 2;
-    opt.palette = id == 2 ? 5 : 0;
+    mapPalette(defaults.palette);
+    if (id == 0) {
+        options = studio;
+        mode = SCOPE;
+        opt.meters = 1;
+    }
     if (id == 1) {
         options.extra[0] = WAVEFORM + 1;
         options.extra[1] = STEREO + 1;
@@ -499,29 +575,23 @@ static void scene(int id) {
     appearance();
     refresh();
 }
-static void extraMenu(int i, int y) {
-    int *extra = &options.extra[i - 1];
-    HMENU menu = CreatePopupMenu();
-    selectMeters();
-    for (int k = 0; k <= MODE_COUNT; k++) {
-        if (k == LEVELS + 1) continue;
-        UINT flags = *extra == k ? MF_CHECKED : k && showing(k - 1) ? MF_GRAYED : 0;
-        AppendMenuA(menu, flags, k + 1, k ? modes[k - 1] : "Off");
-    }
-    POINT at = {pt(156), pt(y + 30)};
-    ClientToScreen(panel, &at);
-    int result = TrackPopupMenu(menu, TPM_RETURNCMD, at.x, at.y, 0, panel, NULL);
-    DestroyMenu(menu);
-    if (result) {
-        *extra = result - 1;
-        resetGraph = 1;
-    }
+static void scrollPointer(int y) {
+    int track = 405 - listTop(), thumb = track * track / (track + scrollMax());
+    if (track > thumb) scrollTo(MulDiv(y - listTop() - scrollDrag, scrollMax(), track - thumb));
 }
 static void panelClick(int x, int y) {
     SetFocus(panel);
     finishEdit(1);
     if (picking) {
         pickerClick(x, y);
+        return;
+    }
+    if (x >= 470 && y >= listTop() && y < 405 && scrollMax()) {
+        int track = 405 - listTop(), thumb = track * track / (track + scrollMax());
+        int delta = y - listTop() - scrollY * (track - thumb) / scrollMax();
+        scrollDrag = delta >= 0 && delta < thumb ? delta : thumb / 2;
+        SetCapture(panel);
+        scrollPointer(y);
         return;
     }
     if (y >= 5 && y < 45 && x >= 19 && x < 469) {
@@ -536,10 +606,12 @@ static void panelClick(int x, int y) {
         if (x >= 18 && x <= 126) {
             if (tab == DISPLAY) {
                 Display reset = FIXED_DISPLAY;
+                reset.live = display.live;
+                reset.colorTrim = display.colorTrim;
                 reset.waveLinear = display.waveLinear;
                 reset.waveFloor = display.waveFloor;
                 display = reset;
-                animationMode = 1;
+
                 refresh();
                 return;
             }
@@ -554,14 +626,15 @@ static void panelClick(int x, int y) {
                 return;
             loadMedia(L"");
             setLock(0);
-            changeMode(0);
+            mode = SCOPE;
+            layout = (Arrangement){0};
             opt = defaults;
             display = FIXED_DISPLAY;
-            options = standard;
+            options = studio;
             style = automatic;
             focused = -1;
             hold = 1;
-            if (pin) toggle(2);
+            if (pin != opt.pinned) toggle(2);
             appearance();
             fonts();
             resizeMain(opt.width, opt.height);
@@ -571,43 +644,41 @@ static void panelClick(int x, int y) {
         return;
     }
 
-    if (tab == METERS) {
-        if (y >= 58 && y < 331 && x >= 18 && x < 468) {
-            int i = (y - 58) / 39;
-            if (x >= 402) {
-                selectSection(TUNE);
-                tune = i;
-            } else {
-                focused = i;
-                changeMode(i);
-            }
-        }
-        if (y >= 350 && y <= 395 && x >= 18 && x < 468) {
-            if (x >= 402 || x < 156)
-                selectSection(DISPLAY);
-            else {
-                display.live = x >= 279;
-                focused = 7;
-                refresh();
-            }
-        }
-        return;
-    }
     if (tab == TUNE && y >= 59 && y < 96) {
         if (x >= 357 && x < 467) {
             tune = (tune + MODE_COUNT + (x < 412 ? -1 : 1)) % MODE_COUNT;
             slideDirection = x < 412 ? -1 : 1;
             entrance = (Motion){0, 1, clockMs(), &entrance};
-            page = 0;
-        } else if (x >= 216 && x < 349 && !tune)
-            page = !page;
-        focused = -1;
-        InvalidateRect(panel, NULL, FALSE);
+            scrollY = 0;
+            focused = hoveredRow = -1;
+            InvalidateRect(panel, NULL, FALSE);
+        }
         return;
     }
-    if (x < 18 || x >= 468 || y < rowY(0)) return;
-    int i = (y - rowY(0)) / (rowY(1) - rowY(0));
-    if (i >= rowCount() || y - rowY(i) > 31) return;
+    if (tab == METERS && !scrollY && x >= 335 && y >= 334 && y < 363) {
+        hoveredRow = focused = -1;
+        scrollTo(scrollMax());
+        return;
+    }
+    int i = hintAt(x, y);
+    if (i < 0 || x >= 468) return;
+    if (tab == METERS && i < MODE_COUNT) {
+        if (x >= 337 && x < 421) {
+            focused = i;
+            flipMeter(i);
+            selectMeters();
+            resetGraph = 1;
+            refresh();
+        } else {
+            selectSection(TUNE);
+            tune = i;
+        }
+        return;
+    }
+    if (tab == METERS && i == 7 && (x < 156 || x >= 405)) {
+        selectSection(DISPLAY);
+        return;
+    }
     Row r = rowAt(i);
     if (r.kind == TOGGLE || r.kind == LOGIN) {
         focused = i;
@@ -628,7 +699,7 @@ static void panelClick(int x, int y) {
             editing = i;
             editRow = r;
             char number[24];
-            sprintf(number, "%d", *r.value);
+            sprintf(number, "%d", (int)round(*r.value / (double)gainFactor(r)));
             SetWindowTextA(input, number);
             SetWindowPos(input, HWND_TOP, pt(382), pt(rowY(i)), pt(84), pt(30), SWP_SHOWWINDOW);
             SetFocus(input);
@@ -642,7 +713,7 @@ static void panelClick(int x, int y) {
         break;
     case CHOICES: {
         int start = r.n == 7 ? 101 : 156;
-        int j = (x - start) * r.n / (468 - start);
+        int j = (x - start) * r.n / ((r.value == &display.live ? 405 : 468) - start);
         if (r.value == &opt.palette) j = paletteOrder[clamp(j, 0, 6)];
         if (r.value == &opt.palette && j == 4)
             pickerOpen(0);
@@ -651,6 +722,7 @@ static void panelClick(int x, int y) {
         break;
     }
     case GRADIENT:
+        return;
     case SWATCHES:
         pickerOpen(k);
         break;
@@ -661,8 +733,8 @@ static void panelClick(int x, int y) {
             loadMedia(L"");
         break;
     case SIZES:
-        opt.width = (int[]){600, 990, 1400}[k];
-        opt.height = (int[]){115, 345, 440}[k];
+        opt.width = (int[]){600, 990, defaults.width}[k];
+        opt.height = (int[]){115, 345, defaults.height}[k];
         resizeMain(opt.width, opt.height);
         break;
     case PLACE:
@@ -671,8 +743,8 @@ static void panelClick(int x, int y) {
     case SCENE:
         scene((x - 156) / 78);
         break;
-    case EXTRA:
-        extraMenu(i, rowY(i));
+    case EQUALIZE:
+        equalize();
         break;
     case SLOTS:
         presetHint = presetHelp;
@@ -689,6 +761,10 @@ static void panelKey(int key) {
     if (key == VK_UP || key == VK_DOWN) {
         focused = focused < 0 ? (key == VK_DOWN ? 0 : count - 1)
                               : (focused + count + (key == VK_DOWN ? 1 : -1)) % count;
+        if (rowY(focused) < listTop() + 5)
+            scrollTo(rawY(focused) - listTop() - 8);
+        else if (rowY(focused) > 365)
+            scrollTo(rawY(focused) - 365);
         InvalidateRect(panel, NULL, FALSE);
         return;
     }
@@ -696,26 +772,30 @@ static void panelKey(int key) {
         panelClick(key == VK_NEXT ? 435 : 380, 74);
         return;
     }
-    if (tab == TUNE && !tune && key == 'R') {
-        panelClick(270, 74);
-        return;
-    }
     if (focused < 0 || focused >= count) return;
+    if (rowY(focused) < listTop() || rowY(focused) > 365) scrollTo(rawY(focused) - listTop() - 8);
     int d = key == VK_LEFT ? -1 : key == VK_RIGHT ? 1 : 0;
     if (!d && key != VK_RETURN && key != VK_SPACE) return;
     int i = focused;
-    if (tab == METERS) {
-        if (i == 7) {
-            if (key == VK_RETURN)
-                selectSection(DISPLAY);
-            else {
-                display.live = d ? d > 0 : !display.live;
-                refresh();
-            }
-        } else if (d == 1)
-            panelClick(420, 68 + 39 * i);
-        else
-            changeMode(i);
+    if (tab == METERS && i < MODE_COUNT) {
+        if (key == VK_RETURN || key == VK_RIGHT) {
+            selectSection(TUNE);
+            tune = i;
+        } else {
+            flipMeter(i);
+            selectMeters();
+            resetGraph = 1;
+            refresh();
+        }
+        return;
+    }
+    if (tab == METERS && i == 7) {
+        if (key == VK_RETURN)
+            selectSection(DISPLAY);
+        else {
+            display.live = d ? d > 0 : !display.live;
+            refresh();
+        }
         return;
     }
     Row r = rowAt(i);
@@ -723,7 +803,7 @@ static void panelKey(int key) {
     switch (r.kind) {
     case VALUE:
         if (d) {
-            setValue(r, *r.value + d * (GetKeyState(VK_SHIFT) < 0 ? 10 : 1));
+            setValue(r, *r.value + d * gainFactor(r) * (GetKeyState(VK_SHIFT) < 0 ? 10 : 1));
             return;
         }
         x = 405;
@@ -791,23 +871,40 @@ static LRESULT CALLBACK panelProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_CLOSE:
         panelMoving = 0;
         memset(switches, 0, sizeof switches);
-        navMotion.key = meterMotion.key = NULL;
+        navMotion.key = NULL;
         if (picking) pickerClose(0);
         repaint = 1;
         finishEdit(1);
         saveSettings();
+        hidingSettings = 1;
         ShowWindow(h, SW_HIDE);
+        hidingSettings = 0;
         if (!locked) SetFocus(window);
         return 0;
     case WM_LBUTTONDOWN:
         keyboardFocus = 0;
         panelClick(round(GET_X_LPARAM(lp) / panelScale), round(GET_Y_LPARAM(lp) / panelScale));
         return 0;
+    case WM_MOUSEWHEEL:
+        if (!picking && drag < 0 && scrollDrag < 0) {
+            finishEdit(1);
+            if (!keyboardFocus) focused = -1;
+            scrollTo(scrollY - MulDiv(GET_WHEEL_DELTA_WPARAM(wp), 68, WHEEL_DELTA));
+            POINT pos = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            ScreenToClient(h, &pos);
+            hoverX = round(pos.x / panelScale);
+            hoveredRow = hintAt(hoverX, round(pos.y / panelScale));
+        }
+        return 0;
     case WM_MOUSELEAVE:
         hoveredRow = -1;
         InvalidateRect(h, NULL, FALSE);
         return 0;
     case WM_MOUSEMOVE:
+        if (scrollDrag >= 0) {
+            scrollPointer(round(GET_Y_LPARAM(lp) / panelScale));
+            return 0;
+        }
         if (picking) {
             pickerMove(round(GET_X_LPARAM(lp) / panelScale), round(GET_Y_LPARAM(lp) / panelScale));
             return 0;
@@ -816,8 +913,10 @@ static LRESULT CALLBACK panelProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             slide(round(GET_X_LPARAM(lp) / panelScale));
         else {
             int next = hintAt(round(GET_X_LPARAM(lp) / panelScale), round(GET_Y_LPARAM(lp) / panelScale));
-            if (next != hoveredRow) {
-                if (next >= 0) {
+            int oldX = hoverX;
+            hoverX = round(GET_X_LPARAM(lp) / panelScale);
+            if (next != hoveredRow || (next >= 0 && oldX != hoverX)) {
+                if (next >= 0 && hoveredRow < 0) {
                     TRACKMOUSEEVENT track = {sizeof track, TME_LEAVE, h, 0};
                     TrackMouseEvent(&track);
                 }
@@ -827,12 +926,14 @@ static LRESULT CALLBACK panelProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_LBUTTONUP:
+        scrollDrag = -1;
         if (picking) pickerRelease();
         if (drag >= 0) InvalidateRect(h, NULL, FALSE);
         drag = -1;
         ReleaseCapture();
         return 0;
     case WM_CAPTURECHANGED:
+        scrollDrag = -1;
         if (picking) pickerRelease();
         drag = -1;
         return 0;
@@ -846,7 +947,7 @@ static LRESULT CALLBACK panelProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         if (wp >= '1' && wp < '1' + MODE_COUNT) {
             if (tab == TUNE) {
                 tune = wp - '1';
-                page = 0;
+                scrollY = 0;
                 focused = -1;
             }
             changeMode(wp - '1');
@@ -856,6 +957,7 @@ static LRESULT CALLBACK panelProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             int previous = tab == DISPLAY ? 7 : tune;
             selectSection(METERS);
             focused = previous;
+            if (rowY(previous) > 365) scrollTo(rawY(previous) - 365);
             return 0;
         }
         if (wp == VK_TAB) {

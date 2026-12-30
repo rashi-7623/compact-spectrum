@@ -95,16 +95,6 @@ static void centeredText(int x, int cy, HFONT f, COLORREF col, const char *s, in
     int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, wide, 160);
     inkText(x, cy, f, col, wide, n - 1, align);
 }
-static void glass(int x, int y, int w, int h, COLORREF face, int light) {
-    // Faint top highlight and a narrow rim. Small swatches retain their exact colors.
-    COLORREF rim = light ? RGB(208, 215, 228) : RGB(65, 68, 83);
-    pill(x, y, w, h, rim);
-    pill(x + 2, y + 2, w - 4, h - 4, face);
-    int span = w - h;
-    if (span > 0)
-        box(x + h / 2, y + 2, span, 1, light ? RGB(255, 255, 255) : RGB(84, 88, 100));
-}
-
 static COLORREF uiTint(COLORREF a, COLORREF b, double t) {
     return RGB(round(GetRValue(a) * (1 - t) + GetRValue(b) * t),
                round(GetGValue(a) * (1 - t) + GetGValue(b) * t),

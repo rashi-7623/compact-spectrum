@@ -37,6 +37,8 @@ static void displayTest(void) {
     assert(((quiet >> 8) & 255) > 210 && (quiet & 255) < 50);
     assert((loud & 255) > 235 && ((loud >> 8) & 255) < 64);
     assert(levelColor(.025) != levelColor(.08) && spectrumColor(-60) != spectrumColor(-42));
+    assert(display.waveLinear);
+    display.waveLinear = 0;
     assert(waveHeight(.001) == 0 && waveHeight(1) == 1);
     assert(fabs(waveHeight(.01) - 1. / 3) < 1e-6);
     Zoom z = {0};
@@ -107,8 +109,9 @@ static void waveformSurge(void) {
             drawWaveform(0, 0, 200, 100, 0);
         }
         // Two peaks in adjacent columns before Live has time to settle.
-        for (int i = 0; i < 8; i++) {
-            double v = i < 4 ? .4 : 1.;
+        int blocks = style.waveMs / 5 / 200;
+        for (int i = 0; i < 2 * blocks; i++) {
+            double v = i < blocks ? .4 : 1.;
             historyPush(&audioHistory, (Block){.high = {v, v}});
         }
         frameTime += 16;
@@ -120,12 +123,14 @@ static void waveformSurge(void) {
     display = FIXED_DISPLAY;
 }
 static void joinedWaveform(void) {
+    // 0.1 at the new reference gain should occupy 27% of the full height on one side.
+    assert(style.waveGain == 1000 && display.waveLinear);
     // A one-sided input must never light up the other half.
     for (int ch = 0; ch < 2; ch++) {
         historyReset(&audioHistory, 48000);
         for (int i = 0; i < 2400; i++) {
             double pair[2] = {0};
-            pair[ch] = (i & 1) ? .75 : -.75;
+            pair[ch] = (i & 1) ? .1 : -.1;
             historySample(&audioHistory, pair);
         }
         memset(frame, 0, sizeof frame);
@@ -168,6 +173,24 @@ int main(void) {
     assert(meterCount == 2 && showing(STEREO) && !showing(LEVELS));
     options.extra[1] = LEVELS + 1;
     assert(migrateLevels() && !migrateLevels());
+    assert(validLayout(layout));
+    assert(!validLayout((Arrangement){.shape = DOWN + 1}));
+    assert(!validLayout((Arrangement){.columns = {1001}}));
+    options = studio;
+    mode = SCOPE;
+    selectMeters();
+    assert(meterCount == 4 && showing(WAVEFORM));
+    flipMeter(SPECTRUM);
+    flipMeter(VU);
+    assert(meterCount == 6);
+    flipMeter(SCOPE);
+    assert(meterCount == 5 && mode == STEREO);
+    flipMeter(VU);
+    flipMeter(SPECTRUM);
+    flipMeter(WAVEFORM);
+    flipMeter(STEREO);
+    flipMeter(SPECTROGRAM);
+    assert(meterCount == 1);
     options = standard;
     displayTest();
     heatTest();
@@ -190,8 +213,19 @@ int main(void) {
         db[i] = -72 + 40 * sin(.07 * i);
     trace = samples;
     traceFrames = 8192;
-    rate = displayRate = 48000;
+    // Opening quick controls may add captions, never move frequency lines.
+    displayRate = 48000;
+    rate = expanded = 0;
+    opt.grid = opt.labels = 1;
+    static uint32_t closed[200 * 100];
+    memset(frame, 0, sizeof frame);
+    drawSpectrum(4, 4, 192, 92, db, 4096, 0x111111);
+    memcpy(closed, frame, sizeof frame);
+    memset(frame, 0, sizeof frame);
     expanded = 1;
+    drawSpectrum(4, 4, 192, 92, db, 4096, 0x111111);
+    assert(!memcmp(frame, closed, sizeof frame));
+    rate = 48000;
     for (int id = 0; id < MODE_COUNT; id++) {
         mode = id;
         tune = id;

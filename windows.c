@@ -56,6 +56,7 @@ static struct {
     Settings settings;
     Display display;
     Options options;
+    Arrangement arrangement;
     Visual style;
     int mode, locked, animation;
     POINT monitor;
@@ -72,6 +73,7 @@ static DWORD WINAPI storeProfile(void *unused) {
     ok &= WRITE(L"animation1", animation);
     ok &= WRITE(L"visual1", style);
     ok &= WRITE(L"options1", options);
+    ok &= WRITE(L"arrangement1", arrangement);
     ok &= WritePrivateProfileStringW(L"Compact", L"desktop", pending.locked ? L"1" : L"0", ini);
     if (pending.locked) ok &= WRITE(L"monitor", monitor);
     WCHAR number[12];
@@ -101,6 +103,7 @@ static void saveSettings(void) {
     pending.settings.pinned = pin;
     pending.style = style;
     pending.options = options;
+    pending.arrangement = layout;
     pending.display = display;
     pending.mode = mode;
     pending.locked = locked;
@@ -117,6 +120,9 @@ static void saveSettings(void) {
 }
 static void loadSettings(void) {
     opt = defaults;
+    mode = SCOPE;
+    options = studio;
+    pin = defaults.pinned;
     style = automatic;
     DWORD len = GetEnvironmentVariableW(L"LOCALAPPDATA", ini, MAX_PATH);
     if (!len || len > MAX_PATH - 32) {
@@ -127,12 +133,16 @@ static void loadSettings(void) {
     CreateDirectoryW(ini, NULL);
     lstrcatW(ini, L"\\settings.ini");
     restoreLock = GetPrivateProfileIntW(L"Compact", L"desktop", 0, ini) == 1;
-    mode = GetPrivateProfileIntW(L"Compact", L"mode", 0, ini);
+    mode = GetPrivateProfileIntW(L"Compact", L"mode", SCOPE, ini);
     if ((unsigned)mode >= MODE_COUNT) mode = 0;
     Settings v;
     Options o;
     if (GetPrivateProfileStructW(L"Compact", L"settings1", &v, sizeof v, ini) && validSettings(v)) opt = v;
     if (GetPrivateProfileStructW(L"Compact", L"options1", &o, sizeof o, ini) && validOptions(o)) options = o;
+    Arrangement restoredLayout;
+    if (GetPrivateProfileStructW(L"Compact", L"arrangement1", &restoredLayout, sizeof restoredLayout, ini) &&
+        validLayout(restoredLayout))
+        layout = restoredLayout;
     Visual restored;
     if (GetPrivateProfileStructW(L"Compact", L"visual1", &restored, sizeof restored, ini) &&
         visualValid(restored))
@@ -190,14 +200,18 @@ static void resizeMain(int width, int height) {
 }
 
 #include "media.h"
+#include "layout.h"
+static HWND deskTools;
+static int hidingSettings;
+static void updateDeskTools(void);
 #include "desktop.h"
 
 #include "capture.h"
 
 // Drawing and hit testing share the same bounds at all window sizes and DPI scales.
-enum { QUICK_SETTINGS = 5, QUICK_FOLD };
+enum { QUICK_SETTINGS = 5, QUICK_FOLD, QUICK_DESKTOP, QUICK_FIT, QUICK_LAYOUT };
 static int showHandle, closingDrawer;
-static int action(int x, int y, int w, int h);
+static int action(int x, int y, int w);
 static void foldControls(int open);
 static void advanceDrawer(void);
 static void toggle(int i) {
@@ -214,6 +228,13 @@ static void toggle(int i) {
         if (!paused) resetGraph = 1;
     }
     if (i == 4) hold = !hold;
+    if (i == QUICK_DESKTOP) setLock(!locked);
+    if (i == QUICK_FIT) fitMonitor();
+    if (i == QUICK_LAYOUT) {
+        layout.shape = (layout.shape + 1) % 3;
+        changed();
+        if (panel) InvalidateRect(panel, NULL, FALSE);
+    }
     if (i == 5) openPanel();
     if (i == 2 || i == 4) changed();
 }
@@ -276,8 +297,17 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_HOTKEY:
         if (wp == 42) setLock(0);
         return 0;
+    case WM_ACTIVATE:
+        // Hiding an owned settings window can activate its owner synchronously.
+        if (locked && !hidingSettings && LOWORD(wp) != WA_INACTIVE &&
+            (!panel || ((HWND)lp != panel && !IsWindowVisible(panel))))
+            PostMessageW(h, WM_APP + 2, 0, 0);
+        break;
     case WM_SYSCOMMAND:
-        if (locked && (wp & 0xfff0) == SC_MINIMIZE) return 0;
+        if (locked && ((wp & 0xfff0) == SC_MINIMIZE || (wp & 0xfff0) == SC_RESTORE)) {
+            PostMessageW(h, WM_APP + 2, 0, 0);
+            return 0;
+        }
         break;
     case WM_DPICHANGED: {
         dpi = LOWORD(wp) / 96.;
@@ -323,7 +353,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return HTCLIENT;
     }
     case WM_LBUTTONDOWN: {
-        int item = action(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), r.right, r.bottom);
+        int item = action(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), r.right);
         if (item == QUICK_FOLD) {
             foldControls(!expanded || closingDrawer);
             return 0;
@@ -333,19 +363,54 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         origin = (POINT){GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-        pressed = 1;
+        dragSource = dragTarget = -1;
+        dragSplit = dividerAt(origin);
+        pressed = dragSplit >= 0 ? 3 : 1;
         SetCapture(h);
         return 0;
     }
+    case WM_SETCURSOR:
+        if (!locked && LOWORD(lp) == HTCLIENT) {
+            POINT p;
+            GetCursorPos(&p);
+            ScreenToClient(h, &p);
+            if (action(p.x, p.y, r.right) < 0) {
+                int k = dividerAt(p);
+                if (k >= 0) {
+                    SetCursor(LoadCursor(NULL, dividers[k].axis ? IDC_SIZENS : IDC_SIZEWE));
+                    return TRUE;
+                }
+                if (p.y < px(37)) {
+                    SetCursor(LoadCursor(NULL, IDC_SIZEALL));
+                    return TRUE;
+                }
+            } else {
+                SetCursor(LoadCursor(NULL, IDC_HAND));
+                return TRUE;
+            }
+        }
+        break;
     case WM_MOUSEMOVE: {
-        if (pressed &&
-            (abs(GET_X_LPARAM(lp) - origin.x) > px(4) || abs(GET_Y_LPARAM(lp) - origin.y) > px(4))) {
-            pressed = 0;
-            POINT p = origin;
-            ClientToScreen(h, &p);
-            beginMove(h, p);
-            moveToPointer(h, lp);
+        POINT pos = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        if (pressed == 3) {
+            moveDivider(pos);
             return 0;
+        }
+        if (pressed == 1 && (abs(pos.x - origin.x) > px(4) || abs(pos.y - origin.y) > px(4))) {
+            if (origin.y < px(37)) {
+                pressed = 0;
+                POINT p = origin;
+                ClientToScreen(h, &p);
+                beginMove(h, p);
+                moveToPointer(h, lp);
+                return 0;
+            }
+            pressed = 2;
+            dragSource = paneAt(origin);
+        }
+        if (pressed == 2) {
+            dragTarget = paneAt(pos);
+            SetCursor(LoadCursor(NULL, IDC_HAND));
         }
         if (!locked && !showHandle) {
             showHandle = 1;
@@ -361,13 +426,25 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_CAPTURECHANGED:
         pressed = 0;
+        dragSplit = dragSource = dragTarget = -1;
+        repaint = 1;
         return 0;
     case WM_LBUTTONUP:
-        if (pressed) {
-            pressed = 0;
-            ReleaseCapture();
+        if (pressed == 2 && dragSource >= 0 && dragSource < meterCount) {
+            int target = paneAt((POINT){GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});
+            if (target >= 0 && target != dragSource) {
+                int tmp = meterList[target];
+                meterList[target] = meterList[dragSource];
+                meterList[dragSource] = tmp;
+                commitOrder();
+                resetGraph = 1;
+                changed();
+            }
+        } else if (pressed == 1)
             foldControls(!expanded || closingDrawer);
-        }
+        pressed = 0;
+        dragSource = dragTarget = dragSplit = -1;
+        if (GetCapture() == h) ReleaseCapture();
         return 0;
     case WM_RBUTTONUP:
         toggle(5);
@@ -382,6 +459,8 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (wp == 'P') toggle(2);
             if (wp == 'H') toggle(4);
             if (wp == 'S') toggle(5);
+            if (wp == 'F') fitMonitor();
+            if (wp == 'L') toggle(QUICK_LAYOUT);
             if (wp == 'D') setLock(!locked);
             if (wp >= '1' && wp < '1' + MODE_COUNT) changeMode(wp - '1');
             if (wp == VK_TAB) foldControls(!expanded || closingDrawer);
@@ -490,6 +569,7 @@ int meter_read(double *audio, size_t n) {
             if (panel) InvalidateRect(panel, NULL, FALSE);
         }
         updateDesktop();
+        updateDeskTools();
         pollAudio(n);
         if (IsIconic(window))
             Sleep(panelMoving ? 8 : 75);
@@ -628,7 +708,7 @@ void meter_draw(const double *db, size_t n, int fresh) {
         GetCursorPos(&mouse);
         ScreenToClient(window, &mouse);
     }
-    hover = action(mouse.x, mouse.y, w, h);
+    hover = action(mouse.x, mouse.y, w);
     int meterWidth = opt.meters ? px(34) : 0;
     int graphWidth = w - meterWidth;
     int graph = h;
@@ -677,24 +757,12 @@ void meter_draw(const double *db, size_t n, int fresh) {
     COLORREF grid = opt.light ? RGB(228, 232, 239) : RGB(29, 29, 29);
     GdiFlush();
     frameTime = clockMs();
-    int cols = meterCount == 1 ? 1 : meterCount == 2 && graphWidth < graph * 2 ? 1 : 2;
-    int rows = (meterCount + cols - 1) / cols;
+    arrange(graphWidth, h);
     for (int idx = 0; idx < meterCount + !!meterWidth; idx++) {
         int edge = idx == meterCount;
-        int col = idx % cols, row = idx / cols;
-        int x = graphWidth * col / cols,
-            x2 = (idx == meterCount - 1) ? graphWidth : graphWidth * (col + 1) / cols;
-        // Let an adjacent oscilloscope use the stereo plot's empty margins.
-        if (!edge && cols == 2 && meterList[row * 2] == STEREO && row * 2 + 1 < meterCount &&
-            meterList[row * 2 + 1] == SCOPE) {
-            int split = min(graphWidth / 2, (graph - t) / rows * (style.stereoView == 3 ? 1.45 : 1));
-            if (col)
-                x = split;
-            else
-                x2 = split;
-        }
-        int y = t + (graph - t) * row / rows;
-        int y2 = t + (graph - t) * (row + 1) / rows;
+        RECT cell = edge ? (RECT){graphWidth, 0, w, h} : panes[idx];
+        int x = cell.left, y = cell.top, x2 = cell.right, y2 = cell.bottom;
+        int col = x > 0, row = y > 0;
         int ax = l, ay = t, aw = width, ah = height;
         if (edge) {
             x = graphWidth;
@@ -703,7 +771,7 @@ void meter_draw(const double *db, size_t n, int fresh) {
             y2 = h;
             ax = x + px(2);
             aw = meterWidth - px(4);
-            ay = locked ? px(6) : px(46);
+            ay = locked ? px(6) : px(36);
             ah = h - ay - px(5);
         } else if (meterCount > 1) {
             ax = x + px(5);
@@ -713,7 +781,7 @@ void meter_draw(const double *db, size_t n, int fresh) {
         }
         if (aw < 8 || ah < 8) continue;
         plot.left = x;
-        plot.top = y == t ? 0 : y;
+        plot.top = y;
         plot.right = x2;
         plot.bottom = y2;
         plot.captions = 0;
@@ -742,8 +810,30 @@ void meter_draw(const double *db, size_t n, int fresh) {
     resetGraph = 0;
     if (inspect) box(mouse.x, t, 1, height, WHITE);
     if (showInfo) {
-        pill(px(9), px(9), px(226), px(24), BG);
-        centeredText(px(20), px(21), mono, inspect ? WHITE : active ? GREEN : DIM, s, TA_LEFT);
+        pill(px(9), px(42), px(226), px(24), BG);
+        centeredText(px(20), px(54), mono, inspect ? WHITE : active ? GREEN : DIM, s, TA_LEFT);
+    }
+    if (pressed == 2 && dragTarget >= 0 && dragTarget < meterCount && dragSource >= 0 &&
+        dragSource < meterCount) {
+        RECT a = panes[dragTarget];
+        int x = (a.left + a.right) / 2, y = (a.top + a.bottom) / 2;
+        box(a.left, a.top, a.right - a.left, 2, GREEN);
+        box(a.left, a.bottom - 2, a.right - a.left, 2, GREEN);
+        box(a.left, a.top, 2, a.bottom - a.top, GREEN);
+        box(a.right - 2, a.top, 2, a.bottom - a.top, GREEN);
+        pill(x - px(57), y - px(14), px(114), px(28), BG);
+        centeredText(x, y, ui, WHITE, modes[meterList[dragSource]], TA_CENTER);
+    }
+    if (!locked && showHandle) {
+        int k = dragSplit >= 0 ? dragSplit : dividerAt(mouse);
+        if (k >= 0 && k < dividerCount) {
+            Divider d = dividers[k];
+            RECT a = d.strip;
+            if (d.axis)
+                box(a.left, (a.top + a.bottom) / 2, a.right - a.left, 2, GREEN);
+            else
+                box((a.left + a.right) / 2, a.top, 2, a.bottom - a.top, GREEN);
+        }
     }
     drawDrawer(w, h);
     RECT visible;

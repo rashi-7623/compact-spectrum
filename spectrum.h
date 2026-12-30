@@ -20,11 +20,11 @@ static int drawSpectrum(int l, int t, int width, int height, const double *db, s
     for (int a = opt.ceil;; a = max(opt.floor, a - step)) {
         int y = t + round((opt.ceil - a) * height / span);
         if (a == opt.floor || b - y >= px(17)) {
-            if (!locked && opt.grid) plotBox(l, y, width, 1, grid);
+            if (opt.grid) plotBox(l, y, width, 1, grid);
             sprintf(s, "%d", a);
-            if (axes && b-y>px(18))
-                caption(l + px(4), min(b-px(14),max(t,y-px(7))), 1, opt.light ? rgb8(109, 117, 132) : rgb8(119, 125, 139),
-                        s, START_TEXT);
+            if (axes && b - y > px(18))
+                caption(l + px(4), min(b - px(14), max(t, y - px(7))), 1,
+                        opt.light ? rgb8(109, 117, 132) : rgb8(119, 125, 139), s, START_TEXT);
         }
         if (a == opt.floor) break;
     }
@@ -34,21 +34,18 @@ static int drawSpectrum(int l, int t, int width, int height, const double *db, s
                  : i == 19 ? opt.high
                            : (int[]){20,  30,  40,   50,   70,   100,  150,  200,   300,  400,
                                      500, 700, 1000, 1500, 2000, 3000, 5000, 10000, 15000}[i];
-        if (hz < lo || hz > hi ||
-            (!expanded && i >= 0 && i != 19 && hz != 50 && hz != 100 && hz != 200 && hz != 500 &&
-             hz != 1000 && hz != 2000 && hz != 5000 && hz != 10000))
-            continue;
+        if (hz < lo || hz > hi) continue;
         int x = l + round(width * log(hz / lo) / log(ratio));
         if (i >= 0 && i != 19 && (x - lastX < px(50) || r - x < px(50))) continue;
         lastX = x;
-        if (!locked && opt.grid) plotBox(x, t, 1, height, grid);
+        if (opt.grid) plotBox(x, t, 1, height, grid);
         if (hz % 1000 == 0)
             sprintf(s, "%dk", hz / 1000);
         else
             sprintf(s, "%d", hz);
         if (axes)
-            caption(max(l+px(12),min(x,r-px(12))), b - px(13), 1, opt.light ? rgb8(109, 117, 132) : rgb8(119, 125, 139), s,
-                    CENTER_TEXT);
+            caption(max(l + px(12), min(x, r - px(12))), b - px(13), 1,
+                    opt.light ? rgb8(109, 117, 132) : rgb8(119, 125, 139), s, CENTER_TEXT);
     }
     static double lastDraw;
     double now = frameTime;
@@ -83,8 +80,7 @@ static int drawSpectrum(int l, int t, int width, int height, const double *db, s
         int x = l + i * width / count, sw = l + (i + 1) * width / count - x - px(1);
         int bh = round(height * (bars[i] - opt.floor) / span),
             ph = round(height * (peaks[i] - opt.floor) / span);
-        uint32_t col =
-            style.map ? color(i / (double)max(1, count - 1)) : spectrumColor(bars[i]);
+        uint32_t col = style.map ? color(i / (double)max(1, count - 1)) : spectrumColor(bars[i]);
         if (col == rgb8(1, 2, 3)) col = rgb8(1, 2, 4);
         if (!paused && (bh > 0 || (hold && ph > 0))) moving = 1;
         if (style.spectrum == 2) {

@@ -9,8 +9,10 @@ typedef struct {
         desktopOpacity, useMid;
     unsigned int mid;
 } Visual;
-static const Visual automatic = {0, 0, 4000, 0, 100, 0,   0,   16,  8,  0, 20, 20000, 3, 100,     2, 300, -72,
-                                 1, 0, 18,   0, 0,   100, -18, 300, 20, 0, 1,  65,    0, 0x0080ff};
+// Keep stored gain units compatible with earlier projects. 1000 now reads as 100%.
+static const Visual automatic = {0,     0,   3000, 0,  1000, 0,   0,  16, 8,       0, 20,
+                                 20000, 3,   1000, 1,  300,  -72, 1,  1,  18,      1, 0,
+                                 1000,  -18, 300,  20, 0,    1,   65, 0,  0x0080ff};
 static int visualValid(Visual v) {
 #define RANGE(x, a, b) (v.x >= (a) && v.x <= (b))
     return RANGE(spectrum, 0, 2) && RANGE(map, 0, 1) && RANGE(waveMs, 250, 5000) &&
@@ -125,7 +127,7 @@ static int scopeStart(const double *data, int frames, int count, int channel, in
 typedef struct {
     int live, minimum, maximum, responseMs, colorTrim, waveLinear, waveFloor;
 } Display;
-#define FIXED_DISPLAY ((Display){0, 75, 1200, 1100, 0, 0, -60})
+#define FIXED_DISPLAY ((Display){0, 75, 1200, 720, 0, 1, -60})
 static Display display = FIXED_DISPLAY;
 static int displayValid(Display d) {
     return (unsigned)d.live <= 1 && d.minimum >= 10 && d.minimum < d.maximum && d.maximum <= 3200 &&

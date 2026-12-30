@@ -21,11 +21,11 @@ static void changeMode(int m) {
     if (m == LEVELS) {
         opt.meters = !opt.meters;
         changed();
-        if (panel) InvalidateRect(panel,NULL,FALSE);
+        if (panel) InvalidateRect(panel, NULL, FALSE);
         return;
     }
-    for (int i = 0; i < 3; i++)
-        if (options.extra[i] == m + 1) options.extra[i] = mode + 1;
+    for (int i = 0; i < MAX_PANES - 1; i++)
+        if (*extraSlot(i) == m + 1) *extraSlot(i) = mode + 1;
     mode = m;
     paused = 0;
     wasSilent = 0;
@@ -63,12 +63,12 @@ static HRGN desktopIcons(void) {
     DWORD flags = 0;
     HRGN icons = NULL;
     int count, ok = 0;
-#define SHELL_OK(call)                                                                                  \
+#define SHELL_OK(call)                                                                                       \
     if ((call) != S_OK) goto done
     SHELL_OK(CoCreateInstance(&CLSID_ShellWindows, NULL, CLSCTX_LOCAL_SERVER, &IID_IShellWindows,
                               (void **)&shell));
-    SHELL_OK(IShellWindows_FindWindowSW(shell, &location, &empty, SWC_DESKTOP, &unused,
-                                        SWFO_NEEDDISPATCH, &desktop));
+    SHELL_OK(IShellWindows_FindWindowSW(shell, &location, &empty, SWC_DESKTOP, &unused, SWFO_NEEDDISPATCH,
+                                        &desktop));
     SHELL_OK(IDispatch_QueryInterface(desktop, &IID_IServiceProvider, (void **)&services));
     SHELL_OK(IServiceProvider_QueryService(services, &SID_STopLevelBrowser, &IID_IShellBrowser,
                                            (void **)&browser));
@@ -181,8 +181,8 @@ static void subtractIcons(HRGN region) {
         OffsetRgn(region, -monitorRect.left, -monitorRect.top);
     } else {
         // Before the first successful query, reserve the default icon columns.
-        HRGN strip = CreateRectRgn(0, 0, 2 * GetSystemMetrics(SM_CXICONSPACING),
-                                   monitorRect.bottom - monitorRect.top);
+        HRGN strip =
+            CreateRectRgn(0, 0, 2 * GetSystemMetrics(SM_CXICONSPACING), monitorRect.bottom - monitorRect.top);
         if (strip) {
             CombineRgn(region, region, strip, RGN_DIFF);
             DeleteObject(strip);
@@ -192,18 +192,17 @@ static void subtractIcons(HRGN region) {
 }
 // Exclude application windows and any auto-hide taskbars that have slid into view.
 static BOOL CALLBACK subtractApp(HWND h, LPARAM data) {
-    if (h == window || !IsWindowVisible(h) || IsIconic(h)) return TRUE;
+    if (h == window || h == deskTools || !IsWindowVisible(h) || IsIconic(h)) return TRUE;
     WCHAR name[128];
     GetClassNameW(h, name, 128);
-    if (!lstrcmpW(name, L"Progman") || !lstrcmpW(name, L"WorkerW") ||
-        !lstrcmpW(name, L"tooltips_class32") || !lstrcmpW(name, L"SysShadow"))
+    if (!lstrcmpW(name, L"Progman") || !lstrcmpW(name, L"WorkerW") || !lstrcmpW(name, L"tooltips_class32") ||
+        !lstrcmpW(name, L"SysShadow"))
         return TRUE;
     DWORD cloaked = 0;
     DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloaked, sizeof cloaked);
     if (cloaked) return TRUE;
     RECT r;
-    if (FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof r)) &&
-        !GetWindowRect(h, &r))
+    if (FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof r)) && !GetWindowRect(h, &r))
         return TRUE;
     if (!IntersectRect(&r, &r, &monitorRect)) return TRUE;
     OffsetRect(&r, -monitorRect.left, -monitorRect.top);
@@ -258,12 +257,13 @@ static void setLock(int value) {
         expanded = 0;
         SetWindowLongPtrW(window, GWL_STYLE, WS_POPUP | WS_VISIBLE);
         SetWindowLongPtrW(window, GWL_EXSTYLE,
-                          WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
+                          WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_APPWINDOW | WS_EX_NOACTIVATE);
         hotkeyRegistered = RegisterHotKey(window, 42, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'M');
         SetRectEmpty(&monitorRect);
         checkDesktop = 0;
         updateDesktop();
     } else {
+        if (deskTools) ShowWindow(deskTools, SW_HIDE);
         if (hotkeyRegistered) UnregisterHotKey(window, 42);
         hotkeyRegistered = 0;
         SetWindowRgn(window, NULL, TRUE);
@@ -291,7 +291,8 @@ static void trayMenu(void) {
     AppendMenuA(menu, MF_STRING, 2, locked ? "Unlock desktop" : "Lock to desktop");
     AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
     for (int i = 0; i < MODE_COUNT; i++)
-        AppendMenuA(menu, MF_STRING | ((i == LEVELS ? opt.meters : (int)mode == i) ? MF_CHECKED : 0), 10 + i, i==LEVELS ? "RMS && Peak" : modes[i]);
+        AppendMenuA(menu, MF_STRING | ((i == LEVELS ? opt.meters : (int)mode == i) ? MF_CHECKED : 0), 10 + i,
+                    i == LEVELS ? "RMS && Peak" : modes[i]);
     AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
     AppendMenuA(menu, MF_STRING, 3, "Exit");
     SetForegroundWindow(panel && IsWindowVisible(panel) ? panel : window);
