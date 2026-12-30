@@ -43,8 +43,7 @@ static unsigned sampleStop(int id, double t, const Paint *paint) {
     if (id == INK) return rgb8(18, 20, 31);
     if (id == CUSTOM) {
         if (paint->palette == SHARED) return vivid(t, opt.start, style.mid, opt.end, style.useMid);
-        int j = t >= .5;
-        return mixStops(paint->stops[j], paint->stops[j + 1], t * 2 - j);
+        return vivid(t, paint->stops[0], paint->stops[1], paint->stops[2], 1);
     }
     int j = min(5, (int)(t * 6));
     return pixelValue(mixStops(ramps[id][j], ramps[id][j + 1], t * 6 - j));
@@ -83,8 +82,9 @@ static uint32_t levelColor(double magnitude) {
 static void mapPalette(int id) {
     // Positional mapping is an explicit exception for the rainbow palette.
     opt.palette = id;
-    style.map = style.waveColor = id == 6;
-    style.heatMap = 1;
+    if (work.paint[SPECTRUM].palette == SHARED) style.map = id == RAINBOW - 1;
+    style.waveColor = id == RAINBOW - 1;
+    if (work.paint[SPECTROGRAM].palette == SHARED) style.heatMap = 1;
 }
 static void upgradeVisual(void) {
     if (!style.waveGain) style.waveGain = 100;
