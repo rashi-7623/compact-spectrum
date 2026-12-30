@@ -4,7 +4,7 @@
 
 Work locally on `feature/meter-workspace`. Check `git status -sb` and `git log -5 --oneline` before resuming. Windows v0.1.2-alpha includes the workspace controls. Preserve profiles, IDs, calibration and shortcuts. Keep recordings and machine-specific details outside Git.
 
-**Before editing**, read [how to track a request](acceptance.md#how-to-use-this-record) and the relevant checks below. Split long requests into rows, including later corrections and what already works. Reproduce the issue and run the diagnostics before and after changing behavior. Close each row with evidence or an explicit gap, including any untested input paths.
+**Project rule for voice and text requests.** Take the full description in one pass. The developer handling the request owns the breakdown. Follow [the task workflow](acceptance.md#how-to-use-this-record) and the relevant checks below. Implement and verify one outcome at a time, then review the combined result. Run the diagnostics before and after changing behavior.
 
 | Working on | Read together |
 | --- | --- |
