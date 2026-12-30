@@ -67,7 +67,7 @@ static void serverInfo(pa_context *c, const pa_server_info *info, void *data) {
     monitor = pa_stream_new(c, "Output monitor", &spec, NULL);
     char *source = g_strconcat(sink, ".monitor", NULL);
     if (monitor) pa_stream_set_read_callback(monitor, readAudio, NULL);
-    if (!monitor || pa_stream_connect_record(monitor, source, &attr, PA_STREAM_ADJUST_LATENCY) < 0)
+    if (!monitor || pa_stream_connect_record(monitor, source, &attr, PA_STREAM_ADJUST_LATENCY | PA_STREAM_DONT_MOVE) < 0)
         stopMonitor();
     g_free(source);
 }

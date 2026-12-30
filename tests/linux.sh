@@ -5,8 +5,19 @@ set -euo pipefail
 mkdir -p native/shots
 export XDG_CONFIG_HOME="$PWD/native/test-config"
 mkdir -p "$XDG_CONFIG_HOME"
-pulseaudio --start --exit-idle-time=-1
+if [[ ${SERVER:-pulse} == pipewire ]]; then
+    export XDG_RUNTIME_DIR="$(mktemp -d)"
+    pipewire &
+    sleep 1
+    wireplumber &
+    pipewire-pulse &
+    sleep 2
+    pactl info | grep PipeWire
+else
+    pulseaudio --start --exit-idle-time=-1
+fi
 pactl load-module module-null-sink sink_name=meters rate=48000 channels=2
+sleep .5
 pactl set-default-sink meters
 python3 - <<'PY'
 import math, struct, wave
@@ -21,9 +32,9 @@ with wave.open("native/tones.wav","wb") as f:
     f.writeframes(block*25)
 PY
 export GDK_BACKEND=x11
-compact-spectrum &
+"${APP:-compact-spectrum}" &
 pid=$!
-trap 'kill "$pid" 2>/dev/null || true; pulseaudio -k || true' EXIT
+trap 'kill "$pid" 2>/dev/null || true; kill $(jobs -pr) 2>/dev/null || true' EXIT
 win=$(xdotool search --sync --onlyvisible --pid "$pid" --name 'Compact Spectrum' | head -1)
 xdotool windowfocus "$win"
 sleep 1
@@ -52,6 +63,15 @@ xdotool key Escape
 sleep .2
 xdotool key 4
 sleep .2
+pactl load-module module-null-sink sink_name=second rate=48000 channels=2
+sleep .5
+pactl set-default-sink second
+sleep 1
+pactl list short sources
+pactl list short source-outputs
+target=$(pactl list short sources | awk '$2=="second.monitor" {print $1}')
+test -n "$target"
+pactl list short source-outputs | awk -v id="$target" '$2==id {found=1} END {exit !found}'
 xdotool key q
 wait "$pid"
 grep -q 'view=3' "$XDG_CONFIG_HOME/compact-spectrum/settings.ini"
@@ -68,4 +88,10 @@ for view in [1,2,3,4,6,7]:
     assert lit>100, (view,lit)
 assert ImageChops.difference(read("still"),read("frozen")).getbbox() is None
 assert ImageChops.difference(read(1),quiet).getbbox()
+# Check the expected 110, 440 and 880 Hz peaks on the logarithmic axis.
+spectrum=read(1)
+for hz in [110,440,880]:
+    import math
+    x=6+round((spectrum.width-46)*math.log(hz/20)/math.log(1000))
+    assert any(max(p)-min(p)>60 for p in spectrum.crop((x-5,0,x+6,150)).getdata()), hz
 PY

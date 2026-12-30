@@ -28,3 +28,22 @@ jobs:
           path: |
             native/dist/
             native/shots/
+  pipewire:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: linux-amd64
+          path: native/packages
+      - name: Install Ubuntu package and check portable build on PipeWire
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ./native/packages/dist/*.deb pipewire pipewire-pulse wireplumber dbus-x11 pulseaudio-utils xvfb xauth xdotool imagemagick python3-pil
+          tar -xzf native/packages/dist/*.tar.gz
+          cmp /usr/bin/compact-spectrum Compact-Spectrum/compact-spectrum
+          SERVER=pipewire APP=./Compact-Spectrum/compact-spectrum timeout 60s dbus-run-session -- xvfb-run -a bash tests/linux.sh
