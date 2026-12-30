@@ -1,84 +1,57 @@
 # Compact Spectrum
 
-**Alpha 0.1.0 · Windows 10 and 11 · Download and run, no install**
+A real-time visualizer for the sound playing on your desktop. Inspect frequencies, stereo width and levels without changing what you hear.
 
-![Built with Codex](https://img.shields.io/badge/Built_with-Codex-000000?style=flat-square)
+**[0.1.1 · Early alpha](https://github.com/rashi-7623/compact-spectrum/releases/tag/v0.1.1-alpha)** · Windows and Linux · [MIT](LICENSE)
 
-Compact Spectrum visualizes audio playing through the default Windows output device. It listens through WASAPI loopback and leaves playback unchanged.
+![Compact Spectrum on Windows showing the spectrum, stereo field, spectrogram, waveform and a stereo level meter](docs/windows.png)
 
-## Download and run (clients)
+## Download
 
-**[Download Compact Spectrum 0.1.0-alpha (zip)](https://github.com/rashi-7623/compact-spectrum/releases/download/v0.1.0-alpha/Compact-Spectrum-0.1.0-alpha.zip)**
+| Platform | Download for x86-64 | Start |
+| --- | --- | --- |
+| Windows 10 / 11 | [Portable ZIP](https://github.com/rashi-7623/compact-spectrum/releases/download/v0.1.1-alpha/compact-spectrum-0.1.1-alpha-windows-x64.zip) | Extract all files and open `Compact.exe`. |
+| Ubuntu 22.04 / 24.04 | [Debian package](https://github.com/rashi-7623/compact-spectrum/releases/download/v0.1.1-alpha/compact-spectrum-0.1.1-alpha-linux-amd64.deb) | Open the package in your software installer, then launch **Compact Spectrum**. |
+| Other Linux desktops | [Portable archive](https://github.com/rashi-7623/compact-spectrum/releases/download/v0.1.1-alpha/compact-spectrum-0.1.1-alpha-linux-amd64.tar.gz) | Extract it and run `./compact-spectrum` inside the extracted folder. |
 
-1. Download the zip above and extract it anywhere.
-2. Run `Compact.exe`. There is no installer and nothing else to set up.
-3. Play audio through your default Windows output device; the display follows it automatically, including when you switch output devices.
+Play audio through your default output, then **click the graph** to open the controls. Press **Space** to freeze or resume the display.
 
-The alpha build is not code-signed yet, so Windows SmartScreen may show
-"Windows protected your PC" on first run. Choose **More info → Run anyway**
-if you received the zip from the project owner. Settings and presets are
-stored locally in `%LOCALAPPDATA%\CompactSpectrum`.
+These builds are unsigned. [SHA-256 checksums](https://github.com/rashi-7623/compact-spectrum/releases/download/v0.1.1-alpha/SHA256SUMS.txt) are available for all three files. There is no macOS build yet.
 
-Compact Spectrum only *reads* the audio mix of your default output device
-(WASAPI loopback) to draw the display. It does not record audio, does not
-send anything over the network, and does not change playback.
+<details>
+<summary>Linux setup and troubleshooting</summary>
 
-Found a bug or have a request? Please open an issue:
-https://github.com/rashi-7623/compact-spectrum/issues
-Include your Windows version, output device, and what you expected to see.
+On Ubuntu, you can also open a terminal in the download folder and run
 
-## Views
-
-- **Spectrum** shows levels across 20 Hz to 20 kHz by default.
-- **Waveform** and **spectrogram** show recent audio over time.
-- **Stereo scope** shows stereo width and channel relationships. **Oscilloscope** shows individual signal cycles.
-- **RMS & Peak** and **VU** show levels and dynamics.
-
-Combine up to four views, add a slim stereo meter, or pin the visualization to the desktop. Choose a fixed scale or let Live follow the signal. Colors, backgrounds and layouts can be saved as local presets.
-
-## Build and run
-
-Install Blood with its LLVM toolchain under `%LOCALAPPDATA%\Programs\Blood`. From the project directory in PowerShell, run
-
-```powershell
-.\build.ps1 -Test
-.\Compact.exe
+```sh
+sudo apt install ./compact-spectrum-0.1.1-alpha-linux-amd64.deb
+compact-spectrum
 ```
 
-The build runs the C and Blood tests before linking the Windows application. Close any running instance before rebuilding.
+The portable build needs glibc 2.35 or later, GTK 3 with SVG support, libpulse and libpulse-mainloop-glib. Audio capture uses PulseAudio or PipeWire with `pipewire-pulse`. An ALSA-only session is unsupported.
+
+If the graph stays flat, check that the player is using the system default output. Run `pactl info` to check the sound server and default sink. Use the app inside your normal desktop session.
+
+![Linux spectrum view with a test signal and right-edge L/R meters](docs/linux.png)
+
+</details>
 
 ## Controls
 
-| Action | Shortcut |
-| --- | --- |
-| Show or hide quick controls | Click the graph or press Tab |
-| Open settings | Right-click or press S |
-| Freeze or resume the display | Space |
-| Toggle the stereo level meter | 5 |
-| Return from desktop mode | Ctrl + Alt + M or use the tray icon |
+| Key | View | Key | View |
+| --- | --- | --- | --- |
+| 1 | Spectrum · 20 Hz to 20 kHz | 4 | Stereo scope |
+| 2 | Waveform | 6 | Oscilloscope |
+| 3 | Spectrogram | 7 | VU meter |
 
-Hover over a setting for help. Open the arrow beside a meter for its advanced controls.
+**5** toggles the RMS and peak meter at the right edge. **Tab** opens the controls. **S** opens settings on Windows or the meter menu on Linux.
 
-## Development status
+**Windows** supports up to four simultaneous views, custom palettes, presets, media backgrounds and desktop placement. Hover over a setting for help. Use **Ctrl + Alt + M** or the tray icon to leave desktop mode.
 
-This is an early development build. Features, settings and preset formats may change before a stable release. The app currently provides visual monitoring only. It does not process, route or adjust audio output.
+**Linux** shows one main view plus the optional stereo meter. Use **C** to cycle palettes, **T** for the theme, **G** for the grid, **H** for spectrum peaks and **L** for live scaling. Preferences are saved on exit.
 
-The FFT is written in Blood. The meter engine uses C11, with a Windows host for audio capture, rendering and window management.
+## Development
 
-## License
+The app monitors the default output in memory. It does not save audio, send it over the network or change playback. This alpha is intended for visual monitoring. Controls and preset formats may change.
 
-MIT. See [LICENSE](LICENSE).
-
-## Temporary packaging note
-
-This client download package (zip, license, version info, and this README
-section) was prepared temporarily by Muse on 2026-12-30 so the first alpha
-clients can download and run the app. It is a stopgap, not the project's
-release process. Development and release management are handed back to
-Codex; Codex should review, replace, or formalize this packaging (signing,
-GitHub Releases, versioning) as part of taking the project over.
-Known gap left for Codex: `Compact.exe` has no Windows version-info
-resource yet. Adding VERSIONINFO to `compact.rc` fails to link because
-Blood embeds its own VERSIONINFO resource (duplicate resource error,
-verified 2026-12-30), so version metadata needs to go through Blood's
-packaging configuration instead.
+[Build from source](docs/build.md) · [Report a problem](https://github.com/rashi-7623/compact-spectrum/issues/new) · [License](LICENSE)

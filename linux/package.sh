@@ -20,7 +20,7 @@ Architecture: $arch
 Section: sound
 Priority: optional
 Maintainer: rashi-7623 <375553334+rashi-7623@users.noreply.github.com>
-Depends: libc6 (>= 2.35), libgtk-3-0, libpulse0, libpulse-mainloop-glib0
+Depends: libc6 (>= 2.35), libgtk-3-0, libpulse0, libpulse-mainloop-glib0, librsvg2-common
 Homepage: https://github.com/rashi-7623/compact-spectrum
 Description: Desktop audio visualizer (early alpha)
  Displays the monitor stream of the default PulseAudio or PipeWire

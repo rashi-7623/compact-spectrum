@@ -1,38 +1,19 @@
-Compact Spectrum 0.1.0-alpha
-============================
+Compact Spectrum | Windows x64 | Early alpha
 
-WHAT IT IS
-A real-time visualizer for the audio playing through your default Windows
-output device: spectrum, waveform, spectrogram, stereo scope, oscilloscope,
-RMS & Peak, and VU views. It only displays audio levels; it does not record,
-send, or change your audio.
+1. Extract the entire ZIP to a folder you can write to.
+2. Open Compact.exe. No installer, administrator rights or runtime setup.
+3. Play sound through the default output device.
 
-RUN IT
-1. Extract this zip anywhere.
-2. Run Compact.exe. No installer, no setup.
-3. Play audio. Switching output devices (headphones/speakers) is followed
-   automatically.
+This build is unsigned. Download only from the official release page.
+Compare the ZIP's SHA-256 with SHA256SUMS.txt if you need to verify it.
 
-FIRST-RUN WARNING
-This alpha build is not code-signed yet, so Windows SmartScreen may say
-"Windows protected your PC". If you received this zip from the project
-owner, choose "More info" -> "Run anyway".
+Click the graph or press Tab for quick controls. Right-click or press S
+for settings. Hover over a row for help. Space freezes the display.
+Use Ctrl + Alt + M or the tray icon to leave desktop mode.
 
-CONTROLS
-- Click the graph or press Tab: quick controls
-- Right-click or press S: settings
-- Space: freeze / resume
-- 5: toggle stereo level meter
-- Ctrl + Alt + M or tray icon: return from desktop mode
+Settings are stored in %LOCALAPPDATA%\CompactSpectrum.
+To remove the app, disable Start at sign-in if enabled, exit and delete
+the extracted folder. Keep the settings folder to preserve presets.
 
-SETTINGS
-Stored locally in %LOCALAPPDATA%\CompactSpectrum\settings.ini
-Delete that folder to reset everything.
-
-FEEDBACK
-https://github.com/rashi-7623/compact-spectrum/issues
-Please include your Windows version and output device.
-
-LICENSE
-MIT - see LICENSE.txt in this zip.
-Source: https://github.com/rashi-7623/compact-spectrum
+MIT license. See LICENSE.txt.
+https://github.com/rashi-7623/compact-spectrum/releases

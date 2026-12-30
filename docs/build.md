@@ -1,0 +1,32 @@
+# Building Compact Spectrum
+
+The C11 rendering and audio history code is shared. Windows uses Blood for the FFT and a native Windows host. Linux uses GTK 3, Cairo, the PulseAudio client API and a C11 FFT with the same calibration tests.
+
+## Windows x64
+
+Use PowerShell with Blood and its LLVM tools installed in `%LOCALAPPDATA%\Programs\Blood`. The alpha was built with Blood 0.0.25.
+
+```powershell
+.\build.ps1 -Test
+.\Compact.exe
+```
+
+Close the app before rebuilding it in place. To test and package a separate copy, run `.\package-windows.ps1`. The portable ZIP is written to `native/dist`.
+
+Settings and presets live under `%LOCALAPPDATA%\CompactSpectrum`. To uninstall, turn off **Start at sign-in** if enabled, quit and remove the extracted folder.
+
+## Linux
+
+On Ubuntu 22.04 or 24.04 with a working desktop audio server:
+
+```sh
+sudo apt install build-essential pkg-config libgtk-3-dev libpulse-dev librsvg2-common
+sh linux/build.sh
+./native/compact-spectrum
+```
+
+The build runs the portable meter, audio history and FFT tests. To create a Debian package and portable tarball, run `sh linux/package.sh` after building. Both files are written to `native/dist`. The desktop entry and icon are part of the Debian package.
+
+Preferences are stored in `$XDG_CONFIG_HOME/compact-spectrum/settings.ini`, normally `~/.config/compact-spectrum/settings.ini`. Remove the installed package with `sudo apt remove compact-spectrum` or delete the portable folder.
+
+[Linux CI](../.github/workflows/linux.yml) tests the installed package on Ubuntu 22.04 and the same binary extracted from the tarball on Ubuntu 24.04. It sends test tones to virtual outputs, checks the rendered windows under Xvfb, switches the default sink and checks saved preferences. Run the integration script only on disposable runners because it changes the audio session.
