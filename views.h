@@ -3,29 +3,21 @@ static double waveHeight(double amplitude) {
     if (display.waveLinear) return amplitude;
     return fmax(0., 1. - 20 * log10(amplitude) / display.waveFloor);
 }
-// In Live mode only the tip of a transient bends into the spare space.
-// The curve is continuous with slope one at the knee and has no hard cap.
+// Preserve the fixed reference height. Only the tip of each transient bends
+// into the spare space, so neighboring history never changes its scale.
 static double waveExtent(double input) {
     double value = waveHeight(input);
-    if (!display.live || value <= .8) return value;
-    double excess = value - .8;
-    return .8 + excess / (1 + excess / (.49 / .27 - .8));
+    double knee = display.live ? .8 : 1.;
+    if (value <= knee) return value;
+    double excess = value - knee;
+    return knee + excess / (1 + excess / (.49 / .27 - knee));
 }
 static void drawWaveform(int l, int t, int w, int h, uint32_t grid) {
     int history = style.waveMs / 5;
     int tracks = style.waveChannels == 1 || style.waveChannels == 2 ? 1 : 2;
-    double peak = 0;
-    for (int i = 0; i < history; i++) {
-        Block *q = &audioHistory.blocks[(audioHistory.head + HISTORY - history + i) % HISTORY];
-        for (int k = 0; k < tracks; k++) {
-            int c = tracks == 2 ? k : style.waveChannels - 1;
-            peak = fmax(peak, fmax(q->high[c], -q->low[c]));
-        }
-    }
     static Zoom zoom;
     double gain = viewGain(&zoom, livePeak, style.waveGain * .01, frameTime, paused);
-    double fit = display.live ? 1. : .49 / fmax(.49, .27 * waveHeight(peak * gain));
-    double half = h * .27 * fit / (style.waveChannels == 3 ? 2 : 1);
+    double half = h * .27 / (style.waveChannels == 3 ? 2 : 1);
     for (int k = 0; k < tracks; k++) {
         int c = tracks == 2 ? k : style.waveChannels - 1;
         int base = t + h * (1 + 2 * k) / (2 * tracks);

@@ -127,6 +127,9 @@ static void waveformSurge(void) {
 static void joinedWaveform(void) {
     // 0.1 at the new reference gain should occupy 27% of the full height on one side.
     assert(style.waveGain == 1000 && display.waveLinear);
+    assert(waveExtent(.5) == .5 && waveExtent(1.) == 1.);
+    assert(waveExtent(1.) < waveExtent(2.) && waveExtent(2.) < waveExtent(10.) &&
+           waveExtent(100.) * .27 < .49);
     // A one-sided input must never light up the other half.
     for (int ch = 0; ch < 2; ch++) {
         historyReset(&audioHistory, 48000);
