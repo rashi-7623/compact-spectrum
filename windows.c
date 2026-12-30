@@ -920,10 +920,19 @@ void meter_draw(const double *db, size_t n, int fresh) {
             aw = x2 - ax - px(5);
             ah = y2 - ay - px(4);
         }
-        if (meterList[idx] == LEVELS && !y && expanded && (x2 > w - px(94) || x < px(218))) {
-            int inset = px(39) - ay;
-            ay += inset;
-            ah -= inset;
+        if (meterList[idx] == LEVELS && !locked && ay < px(39)) {
+            // Keep the same scale on hover. A short row can use the gap
+            // between the controls instead of losing its entire height.
+            int left = max(ax, px(w < px(320) ? 160 : 220));
+            int right = min(ax + aw, w - px(96));
+            if (right - left >= px(24) && ah < px(148)) {
+                ax = left;
+                aw = right - left;
+            } else if (left > ax || right < ax + aw) {
+                int inset = min(px(39) - ay, max(0, ah - px(12)));
+                ay += inset;
+                ah -= inset;
+            }
         }
         if (aw < 8 || ah < 8) continue;
         activePaint = meterList[idx];
