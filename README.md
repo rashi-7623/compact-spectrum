@@ -14,7 +14,7 @@ A real-time visualizer for the sound playing on your desktop. Inspect frequencie
 | Ubuntu 22.04 / 24.04 | [Debian package](https://github.com/rashi-7623/compact-spectrum/releases/download/v0.1.1-alpha/compact-spectrum-0.1.1-alpha-linux-amd64.deb) | Open the package in your software installer, then launch **Compact Spectrum**. |
 | Other Linux desktops | [Portable archive](https://github.com/rashi-7623/compact-spectrum/releases/download/v0.1.1-alpha/compact-spectrum-0.1.1-alpha-linux-amd64.tar.gz) | Extract it and run `./compact-spectrum` inside the extracted folder. |
 
-Play audio through your default output, then **click the graph** to open the controls. Press **Space** to freeze or resume the display.
+Play audio through your default output, then press **S** to open settings. Press **Space** to freeze or resume the display.
 
 These builds are unsigned. [SHA-256 checksums](https://github.com/rashi-7623/compact-spectrum/releases/download/v0.1.1-alpha/SHA256SUMS.txt) are available for all three files. There is no macOS build yet.
 
@@ -44,11 +44,15 @@ If the graph stays flat, check that the player is using the system default outpu
 | 2 | Waveform | 6 | Oscilloscope |
 | 3 | Spectrogram | 7 | VU meter |
 
-**5** toggles the RMS and peak meter at the right edge. **Tab** opens the controls. **S** opens settings on Windows or the meter menu on Linux.
+**5** toggles the RMS and peak meter at the right edge. **Tab** toggles the toolbar. **S** opens settings on Windows or the meter menu on Linux.
 
-**Windows development build** · Hover over the graph for settings, pin, desktop placement and fit to width. Expand the arrow for layout and freeze. Drag the top edge to move the window, a graph to swap positions or a divider to resize. **F** fits the monitor width. **L** cycles grid, row and column. Up to six graphs can share the window, with RMS and peak levels along the right edge.
+**Windows development build** · Hover over the graph for settings, pin, desktop placement, fit to width, layout and freeze. Drag the top edge to move the window, a graph to swap positions or a divider to resize. **F** fits the monitor width. **L** cycles grid, row and column. Up to six graphs can share the window, with RMS and peak levels along the right edge.
 
-In **Meters**, use a switch to show a meter or select its name for advanced controls. **Layout & grid** jumps to the shared display options. Fixed gain at 100% matches 1000% in earlier builds. Live follows peaks automatically.
+In **Meters**, use a switch to show a meter or select its name for advanced controls. **Layout** controls the grid and pane arrangement. **Placement** lets you pick a monitor, dock to an edge, move to a corner or return to **Free**. Dragging from the top releases a snapped window.
+
+**Scale** applies to all meters. Fixed gain at 100% matches 1000% in earlier builds. Live follows the average of recent stereo peaks. Increase **Averaging** to ignore short jumps or **Response** for a more gradual adjustment. Live changes the displayed range, so use Fixed for calibrated comparisons.
+
+**Waveform → Color by → Peak Hz** uses the strongest frequency at each point in time. This can be a harmonic. **RMS & Peak** has separate averaging and peak windows, rise and decay controls, and **Dynamic color** for level-dependent bars.
 
 **D** switches to desktop mode. Hover over an exposed part of the desktop for window, settings and close controls. **Ctrl + Alt + M** or the tray menu returns to window mode.
 

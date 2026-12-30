@@ -74,6 +74,7 @@ static void moveDivider(POINT p) {
 }
 static void fitMonitor(void) {
     if (locked) return;
+    releaseDock();
     MONITORINFO mi = {sizeof mi};
     RECT r;
     GetWindowRect(window, &r);

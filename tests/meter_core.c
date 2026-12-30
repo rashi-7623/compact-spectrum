@@ -106,6 +106,7 @@ static void waveformSurge(void) {
         historyPush(&audioHistory, (Block){.high = {.05, .05}});
         for (int i = 0; i < 70; i++) {
             frameTime += 50;
+            updateLiveLevel(averagePeak(&audioHistory));
             drawWaveform(0, 0, 200, 100, 0);
         }
         // Two peaks in adjacent columns before Live has time to settle.
@@ -121,6 +122,7 @@ static void waveformSurge(void) {
         assert(top > 54 && top <= 98 && columnHeight(198) < top);
     }
     display = FIXED_DISPLAY;
+    updateLiveLevel(0);
 }
 static void joinedWaveform(void) {
     // 0.1 at the new reference gain should occupy 27% of the full height on one side.
@@ -145,6 +147,59 @@ static void joinedWaveform(void) {
         assert(frame[(ch ? 74 : 25) * 200 + 199] != 0);
     }
 }
+static void dynamicsTest(void) {
+    assert(validDynamics(dynamics));
+    Dynamics bad = dynamics;
+    bad.decayDb = 0;
+    assert(!validDynamics(bad));
+    double spectrum[4096];
+    for (int i = 0; i < 4096; i++)
+        spectrum[i] = -120.;
+    assert(!dominantHz(spectrum, 4096, 48000));
+    spectrum[0] = spectrum[3900] = 0;
+    spectrum[100] = -18;
+    double hz = dominantHz(spectrum, 4096, 48000);
+    assert(fabs(hz - 585.9375) < .01);
+    historyReset(&audioHistory, 48000);
+    for (int i = 0; i < 160; i++)
+        historyPush(&audioHistory, (Block){.high = {.05, .025}});
+    stampFrequency(&audioHistory, hz);
+    spectrum[900] = -10;
+    historyPush(&audioHistory, (Block){.high = {1, 1}});
+    stampFrequency(&audioHistory, dominantHz(spectrum, 4096, 48000));
+    assert(audioHistory.blocks[3].hz == hz && audioHistory.blocks[160].hz > 5000);
+    assert(waveInk(hz, .9, .1) == waveInk(hz, .1, .9));
+    assert(waveInk(hz, .9, .1) != waveInk(5300, .9, .1));
+    double avg = averagePeak(&audioHistory);
+    assert(avg > .05 && avg < .051);
+    display.live = 1;
+    frameTime = 50;
+    updateLiveLevel(avg);
+    assert(fabs(liveDb) < 1e-6);
+    for (int i = 0; i < 60; i++) {
+        frameTime += 40;
+        updateLiveLevel(avg);
+    }
+    assert(liveDb > 1.4 && liveDb < 1.59); // maximum 120% = +1.58 dB
+    double before = liveDb;
+    frameTime += 16;
+    updateLiveLevel(1.);
+    assert(fabs(liveDb - before) < .1);
+    assert(waveExtent(1.) < waveExtent(2.) && waveExtent(2.) < waveExtent(10.) &&
+           waveExtent(100.) * .27 < .49);
+    display.live = 0;
+    updateLiveLevel(0);
+    assert(liveDb == 0);
+    assert(barInk(.3, .5) != barInk(.8, .5));
+    dynamics.reactiveBars = 1;
+    assert(barInk(.3, .5) == barInk(.8, .5) && barInk(.3, .5) != barInk(.3, .7));
+    dynamics.riseMs = 100;
+    dynamics.decayDb = 40;
+    assert(followDb(-30, -10, 50) > -30 && followDb(-30, -10, 50) < -10);
+    assert(fabs(followDb(-15, -40, 100) + 19) < .001);
+    dynamics = DEFAULT_DYNAMICS;
+    historyReset(&audioHistory, 48000);
+}
 int main(void) {
     motionTest();
     // 10 ms packets sampled by a 165 Hz display, including frames between packets.
@@ -161,6 +216,7 @@ int main(void) {
     style = automatic;
     opt = defaults;
     options = standard;
+    dynamicsTest();
     assert(visualValid(style) && validSettings(opt) && validOptions(options));
     assert(sizeof(Settings) == 88 && sizeof(Options) == 24);
     plot = (Plot){.data = frame, .stride = 200, .right = 200, .bottom = 100};

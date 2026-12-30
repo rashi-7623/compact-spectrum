@@ -9,6 +9,8 @@ static int drawSpectrum(int l, int t, int width, int height, const double *db, s
             bars[i] = peaks[i] = opt.floor;
         prevCount = count;
     }
+    // Shift the calibrated dB range while keeping the frequency grid fixed.
+    double lift = liveDb;
     int axes = expanded && !locked && opt.labels && height > px(50);
     int intervals = max(1, min(6, height / px(26)));
     int step = 1;
@@ -21,7 +23,7 @@ static int drawSpectrum(int l, int t, int width, int height, const double *db, s
         int y = t + round((opt.ceil - a) * height / span);
         if (a == opt.floor || b - y >= px(17)) {
             if (opt.grid) plotBox(l, y, width, 1, grid);
-            sprintf(s, "%d", a);
+            sprintf(s, "%d", (int)round(a - lift));
             if (axes && b - y > px(18))
                 caption(l + px(4), min(b - px(14), max(t, y - px(7))), 1,
                         opt.light ? rgb8(109, 117, 132) : rgb8(119, 125, 139), s, START_TEXT);
@@ -56,7 +58,7 @@ static int drawSpectrum(int l, int t, int width, int height, const double *db, s
     static Vertex ridge[1026], markers[1026];
     for (int i = 0; i < count; i++) {
         double f = lo * pow(ratio, (double)i / count), g = lo * pow(ratio, (i + 1.) / count);
-        double value = opt.floor;
+        double value = opt.floor - fmax(0., lift);
         if ((rate || paused) && f < displayRate / 2.) {
             int first = max(1, (int)ceil(f * 2 * n / displayRate));
             int last = min((int)n - 1, (int)ceil(g * 2 * n / displayRate) - 1);
@@ -68,7 +70,7 @@ static int drawSpectrum(int l, int t, int width, int height, const double *db, s
             for (int k = first; k <= last; k++)
                 value = fmax(value, db[k]);
         }
-        if (value < opt.gate) value = opt.floor;
+        value = value <= -119.99 || value < opt.gate ? opt.floor : fmax(opt.floor, value + lift);
         if (value > bars[i] && !paused) {
             double base = fmax(opt.gate, bars[i]);
             value = base + attack * (value - base);

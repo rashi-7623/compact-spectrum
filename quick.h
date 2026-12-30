@@ -1,35 +1,11 @@
-// Both floating controls draw over the plot. Neither changes the window bounds.
-static Motion reveal;
-static double openness;
-static void foldControls(int open) {
-    if (locked) return;
-    if (open && !expanded) reveal = (Motion){0, 1, clockMs(), &reveal};
-    closingDrawer = !open && expanded;
-    if (open) expanded = 1;
-    repaint = 1;
-}
-static void advanceDrawer(void) {
-    if (!expanded || locked) {
-        closingDrawer = 0;
-        openness = 0;
-        return;
-    }
-    int moving = 0;
-    openness = glide(&reveal, &reveal, !closingDrawer, clockMs(), uiMotion, &moving);
-    if (moving)
-        repaint = 1;
-    else if (closingDrawer) {
-        expanded = closingDrawer = 0;
-        repaint = 1;
-    }
-}
-static const int tools[] = {QUICK_FOLD, QUICK_SETTINGS, 2, QUICK_DESKTOP, QUICK_FIT, QUICK_LAYOUT, 3};
+// A single hover strip leaves every control one click away.
+static const int tools[] = {QUICK_SETTINGS, 2, QUICK_DESKTOP, QUICK_FIT, QUICK_LAYOUT, 3};
 static int action(int x, int y, int w) {
     if (locked || y < px(5) || y >= px(37)) return -1;
     if (x >= w - px(64)) return x > w - px(35) ? 0 : 1;
-    if (x < px(7) || x >= px(217)) return -1;
-    int i = (int)((x / scale - 7) / 30);
-    return i >= 0 && i < (int)(sizeof tools / sizeof *tools) && (i < 5 || openness > .86) ? tools[i] : -1;
+    for (int i = 0; i < 6; i++)
+        if (x >= px(7 + i * 30) && x < px(37 + i * 30)) return tools[i];
+    return -1;
 }
 // Vector paths in logical pixels. No icon font or platform glyphs.
 static void quickIcon(int x, int y, int id, COLORREF fg) {
@@ -66,8 +42,7 @@ static void quickIcon(int x, int y, int id, COLORREF fg) {
             pill(x + round(px(7) * cos(a)) - px(2), y + round(px(7) * sin(a)) - px(2), px(4), px(4), fg);
         }
         pill(x - px(7), y - px(7), px(14), px(14), fg);
-        pill(x - px(4), y - px(4), px(8), px(8),
-             uiTint(GRAPH_BG, opt.light ? RGB(231, 240, 241) : RGB(40, 45, 53), openness));
+        pill(x - px(4), y - px(4), px(8), px(8), BG);
         return;
     }
     if (id == 3 && paused) id = 5;
@@ -98,32 +73,27 @@ static void drawStrip(int w, int corner) {
         return;
     }
     COLORREF bg = opt.light ? RGB(244, 244, 244) : RGB(29, 29, 29);
-    pill(px(7), px(6), px(150) + round(px(60) * openness), px(30), bg);
+    pill(px(7), px(6), px(180), px(30), bg);
     const char *hints[] = {"Close",
                            "Minimize",
                            pin ? "Unpin" : "Always on top",
                            paused ? "Resume" : "Freeze",
                            "Peaks",
                            "Settings",
-                           expanded ? "Collapse" : "More controls",
+
                            "Desktop mode",
                            "Fit monitor width",
                            layout.shape == TILES    ? "Arrange in a row"
                            : layout.shape == ACROSS ? "Stack vertically"
                                                     : "Arrange in a grid"};
-    for (int i = 0; i < 7; i++) {
+    for (int i = 0; i < 6; i++) {
         int id = tools[i];
-        if (i >= 5 && openness < .42) continue;
-        int x = px(22 + 30 * min(i, 4)) + round(px(30 * max(0, i - 4)) * openness);
+        int x = px(22 + 30 * i);
         COLORREF ink = (id == 2 && pin) || (id == 3 && paused) ? GREEN : WHITE;
-        if (i >= 5) ink = uiTint(bg, ink, unit((openness - .42) / .58));
         if (hover == id)
             pill(x - px(12), y - px(12), px(24), px(24), opt.light ? RGB(222, 222, 222) : RGB(56, 56, 56));
-        if (id == QUICK_FOLD)
-            chevron(x, y, openness > .5 ? -px(5) : px(5), 0, px(2), ink);
-        else
-            quickIcon(x, y, id, ink);
-        if (hover == id && (i < 5 || openness > .97)) {
+        quickIcon(x, y, id, ink);
+        if (hover == id) {
             int left = max(px(7), x - px(64));
             pill(left, px(41), px(128), px(22), bg);
             centeredText(left + px(64), px(52), ui, WHITE, hints[id], TA_CENTER);
@@ -150,7 +120,7 @@ static void overlay(UiLayer *layer, int w, int h, int corner) {
     ui = regular;
     endLayer(layer, dest, x, y);
 }
-static void drawDrawer(int w, int h) {
+static void drawToolbar(int w, int h) {
     if (locked) return;
     if (!expanded && !showHandle) return;
     overlay(&barLayer, w, h, 0);

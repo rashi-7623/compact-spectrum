@@ -1,6 +1,22 @@
 // Meter controls and bounds, shared by rendering and input.
-enum { METERS, COLORS, PLACEMENT, PRESETS, TAB_COUNT, TUNE = TAB_COUNT, DISPLAY };
-enum { VALUE, TOGGLE, CHOICES, SWATCHES, MEDIA, SIZES, PLACE, EQUALIZE, SLOTS, LOGIN, SCENE, GRADIENT };
+enum { METERS, LAYOUT, DISPLAY, COLORS, PLACEMENT, PRESETS, TAB_COUNT, TUNE = TAB_COUNT };
+enum {
+    VALUE,
+    TOGGLE,
+    CHOICES,
+    SWATCHES,
+    MEDIA,
+    SIZES,
+    PLACE,
+    EQUALIZE,
+    SLOTS,
+    LOGIN,
+    SCENE,
+    GRADIENT,
+    MONITOR,
+    ANCHOR,
+    DEPTH
+};
 typedef struct {
     const char *title;
     int *value, min, max, logarithmic;
@@ -28,7 +44,7 @@ static Row meterRows[][15] = {
     {PICK("Channels", style.waveChannels, 4, "L / R", "Left", "Right", "Split"),
      SL("History", style.waveMs, 250, 5000, " ms"),
      {"Fixed gain", &style.waveGain, 10, 3200, 1, "%"},
-     PICK("Color by", style.waveColor, 2, "Level", "Time"),
+     PICK("Color by", dynamics.waveInk, 3, "Peak Hz", "Level", "Time"),
      PICK("Amplitude", display.waveLinear, 2, "dB", "Linear"),
      SL("dB floor", display.waveFloor, -120, -12, " dB")},
     {PICK("Color map", style.heatMap, 2, "Ember", "Palette"),
@@ -38,7 +54,9 @@ static Row meterRows[][15] = {
     {PICK("Projection", style.stereoView, 4, "Wide", "Linear", "XY", "Fan"),
      {"Fixed gain", &style.stereoZoom, 10, 3200, 1, "%"},
      SL("Point size", style.stereoPoint, 1, 5, " px")},
-    {SL("RMS window", style.rmsTime, 10, 2000, " ms"), SL("Minimum level", style.rmsFloor, -120, -12, " dB"),
+    {SL("RMS window", style.rmsTime, 10, 2000, " ms"), SL("Peak window", dynamics.peakMs, 5, 500, " ms"),
+     SL("Rise time", dynamics.riseMs, 0, 500, " ms"), SL("Decay", dynamics.decayDb, 5, 240, " dB/s"),
+     SWITCH("Dynamic color", dynamics.reactiveBars), SL("Minimum level", style.rmsFloor, -120, -12, " dB"),
      SWITCH("Peak markers", style.rmsPeaks), PICK("Style", style.rmsStyle, 2, "Segments", "Solid")},
     {PICK("Channels", style.scopeChannel, 5, "Both", "L", "R", "Mix", "L / R"),
      SL("Time span", style.scopeMs, 1, 40, " ms"),
@@ -46,12 +64,13 @@ static Row meterRows[][15] = {
      {"Fixed gain", &style.scopeGain, 10, 3200, 1, "%"}},
     {SL("0 VU reference", style.vuReference, -30, -6, " dB"), SL("Averaging", style.vuTime, 50, 1500, " ms"),
      SL("Scale below zero", style.vuScale, 10, 40, " dB")}};
-static Row displayRows[] = {{"Min. live gain", &display.minimum, 10, 3199, 1, "%"},
+static Row displayRows[] = {PICK("Scale", display.live, 2, "Fixed", "Live"),
+                            {"Min. live gain", &display.minimum, 10, 3199, 1, "%"},
                             {"Max. live gain", &display.maximum, 11, 3200, 1, "%"},
+                            SL("Averaging", dynamics.averageMs, 100, 3000, " ms"),
                             SL("Response", display.responseMs, 120, 2000, " ms"),
                             {0}};
-static Row basics[] = {PICK("Scale", display.live, 2, "Fixed", "Live"),
-                       PICK("Layout", layout.shape, 3, "Grid", "Row", "Column"),
+static Row basics[] = {PICK("Layout", layout.shape, 3, "Grid", "Row", "Column"),
                        ACTION("Pane sizes", EQUALIZE),
                        SWITCH("Grid (all views)", opt.grid),
                        SWITCH("Show labels", opt.labels),
@@ -65,6 +84,9 @@ static Row colorRows[] = {
     PICK("UI motion", animationMode, 3, "System", "On", "Off"),
     {0}};
 static Row windowRows[] = {ACTION("Placement", PLACE),
+                           ACTION("Monitor", MONITOR),
+                           ACTION("Snap to", ANCHOR),
+                           ACTION("Strip size", DEPTH),
                            ACTION("Window size", SIZES),
                            SL("Width", opt.width, 416, 7680, " px"),
                            SL("Height", opt.height, 104, 4320, " px"),
@@ -81,6 +103,8 @@ static Row presetRows[] = {
     ACTION("Quick setup", SCENE), ACTION("My presets", SLOTS), ACTION("Start at sign-in", LOGIN), {0}};
 static Row *rowsFor(int section, int desktop) {
     switch (section) {
+    case LAYOUT:
+        return basics;
     case DISPLAY:
         return displayRows;
     case TUNE:

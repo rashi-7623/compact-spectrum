@@ -82,5 +82,6 @@ static void upgradeVisual(void) {
 static double bars[1024], peaks[1024], topDb = -120, topHz;
 static int prevCount, displayRate;
 static int bin(double f, size_t n) { return max(1, min((int)n - 1, (int)round(f * 2 * n / displayRate))); }
+#include "dynamics.h"
 #include "views.h"
 #include "spectrum.h"

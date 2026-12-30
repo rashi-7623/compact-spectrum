@@ -28,7 +28,8 @@ static void pickerSelect(int index) {
 
 static void pickerOpen(int index) {
     picking = 1;
-    entrance=(Motion){0,1,clockMs(),&entrance};
+    pickerScroll = 0;
+    entrance = (Motion){0, 1, clockMs(), &entrance};
     picker.drag = 0;
     picker.colors[0] = opt.start;
     picker.colors[1] = style.mid;
@@ -46,8 +47,8 @@ static void pickerClose(int apply) {
     if (apply && picker.typing && strlen(picker.hex) != 6) return;
     pickerRelease();
     picking = 0;
-    slideDirection=-1;
-    entrance=(Motion){0,1,clockMs(),&entrance};
+    slideDirection = -1;
+    entrance = (Motion){0, 1, clockMs(), &entrance};
     if (apply) {
         opt.start = picker.colors[0];
         style.mid = picker.colors[1];
@@ -78,10 +79,10 @@ static void pickerField(int y, int height, enum PickerField field) {
     if (!plane || picker.hue != previousHue) {
         for (int x = 0; x < W; x++) {
             double t = (double)x / (W - 1);
-            COLORREF c = field == PALETTE_RAMP ? vivid(t, picker.colors[0], picker.colors[1],
-                                                       picker.colors[2], picker.useMid)
-                         : plane               ? hsv(picker.hue, t, 1)
-                                               : hsv(t * 360, 1, 1);
+            COLORREF c = field == PALETTE_RAMP
+                             ? vivid(t, picker.colors[0], picker.colors[1], picker.colors[2], picker.useMid)
+                         : plane ? hsv(picker.hue, t, 1)
+                                 : hsv(t * 360, 1, 1);
             if (plane) {
                 for (int j = 0; j < H; j++) {
                     int f = H - 1 - j;
@@ -96,7 +97,12 @@ static void pickerField(int y, int height, enum PickerField field) {
     int radius = pt(min(24, height));
     HRGN mask = CreateRoundRectRgn(pt(18), pt(y), pt(468) + 1, pt(y + height) + 1, radius, radius);
     int saved = SaveDC(dc);
-    if (saved && mask) ExtSelectClipRgn(dc, mask, RGN_AND);
+    if (saved && mask) {
+        POINT origin;
+        GetViewportOrgEx(dc, &origin);
+        OffsetRgn(mask, origin.x, origin.y);
+        ExtSelectClipRgn(dc, mask, RGN_AND);
+    }
     StretchDIBits(dc, pt(18), pt(y), pt(450), pt(height), 0, 0, W, plane ? H : 1,
                   plane ? &pixels[0][0] : line, &info, DIB_RGB_COLORS, SRCCOPY);
     if (saved) RestoreDC(dc, saved);
@@ -116,7 +122,7 @@ static void paintPicker(void) {
     box(0, 0, pt(486), pt(505), BG);
     label(pt(20), pt(20), textFont, WHITE, "Custom palette", 0);
     label(pt(405), pt(20), textFont, DIM, "Midpoint", TA_RIGHT);
-    switchControl(7,&picker.useMid,picker.useMid,29);
+    switchControl(7, &picker.useMid, picker.useMid, 29);
     pickerField(54, 18, PALETTE_RAMP);
     for (int i = 0; i < 3; i++) {
         int x = 18 + i * 152;
@@ -138,8 +144,8 @@ static void paintPicker(void) {
     if (picker.typing && picker.selectAll)
         pill(pt(87), pt(350), pt(102), pt(24), opt.light ? RGB(192, 239, 221) : RGB(24, 67, 51));
     centeredText(pt(138), pt(362), textFont, WHITE, text, TA_CENTER);
-    sprintf(text, "H %d      S %d%%      V %d%%", (int)round(picker.hue),
-            (int)round(picker.saturation * 100), (int)round(picker.value * 100));
+    sprintf(text, "H %d      S %d%%      V %d%%", (int)round(picker.hue), (int)round(picker.saturation * 100),
+            (int)round(picker.value * 100));
     centeredText(pt(465), pt(362), textFont, DIM, text, TA_RIGHT);
     for (int i = 0; i < (int)ARRAYSIZE(swatches); i++) {
         int x = 33 + i * 42;

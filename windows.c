@@ -50,6 +50,13 @@ static void changed(void) {
     dirty = 1;
     saveAt = GetTickCount64() + 350;
 }
+typedef struct {
+    int anchor, depth;
+    RECT floating;
+    WCHAR device[CCHDEVICENAME];
+} Dock;
+static Dock dock = {.depth = 180};
+static int applyingDock;
 static WCHAR background[2048];
 // One immutable snapshot per save. The UI never waits for profile I/O except at exit.
 static struct {
@@ -57,6 +64,8 @@ static struct {
     Display display;
     Options options;
     Arrangement arrangement;
+    Dock dock;
+    Dynamics dynamics;
     Visual style;
     int mode, locked, animation;
     POINT monitor;
@@ -72,6 +81,8 @@ static DWORD WINAPI storeProfile(void *unused) {
     ok &= WRITE(L"display1", display);
     ok &= WRITE(L"animation1", animation);
     ok &= WRITE(L"visual1", style);
+    ok &= WRITE(L"dynamics1", dynamics);
+    ok &= WRITE(L"dock1", dock);
     ok &= WRITE(L"options1", options);
     ok &= WRITE(L"arrangement1", arrangement);
     ok &= WritePrivateProfileStringW(L"Compact", L"desktop", pending.locked ? L"1" : L"0", ini);
@@ -102,6 +113,8 @@ static void saveSettings(void) {
     pending.settings.peak = hold;
     pending.settings.pinned = pin;
     pending.style = style;
+    pending.dynamics = dynamics;
+    pending.dock = dock;
     pending.options = options;
     pending.arrangement = layout;
     pending.display = display;
@@ -154,6 +167,19 @@ static void loadSettings(void) {
         upgradeVisual();
         changed();
     }
+    // When first docking an existing narrow window, preserve the user's strip height.
+    if (opt.height >= 80 && opt.height <= 300) dock.depth = opt.height;
+    Dock savedDock;
+    if (GetPrivateProfileStructW(L"Compact", L"dock1", &savedDock, sizeof savedDock, ini) &&
+        (unsigned)savedDock.anchor <= 8 && savedDock.depth >= 80 && savedDock.depth <= 900) {
+        dock = savedDock;
+        dock.device[CCHDEVICENAME - 1] = 0;
+    }
+    Dynamics dyn;
+    if (GetPrivateProfileStructW(L"Compact", L"dynamics1", &dyn, sizeof dyn, ini) && validDynamics(dyn))
+        dynamics = dyn;
+    else if (style.waveColor)
+        dynamics.waveInk = BY_TIME;
     int motion;
     if (GetPrivateProfileStructW(L"Compact", L"animation1", &motion, sizeof motion, ini) &&
         (unsigned)motion <= 2)
@@ -200,6 +226,7 @@ static void resizeMain(int width, int height) {
 }
 
 #include "media.h"
+#include "placement.h"
 #include "layout.h"
 static HWND deskTools;
 static int hidingSettings;
@@ -209,11 +236,11 @@ static void updateDeskTools(void);
 #include "capture.h"
 
 // Drawing and hit testing share the same bounds at all window sizes and DPI scales.
-enum { QUICK_SETTINGS = 5, QUICK_FOLD, QUICK_DESKTOP, QUICK_FIT, QUICK_LAYOUT };
-static int showHandle, closingDrawer;
+enum { QUICK_SETTINGS = 5, QUICK_DESKTOP, QUICK_FIT, QUICK_LAYOUT };
+static int showHandle, keyboardTools;
+static int dragHeight(int h) { return min(px(64), min(h * 46 / 100, max(px(52), h / 3))); }
 static int action(int x, int y, int w);
-static void foldControls(int open);
-static void advanceDrawer(void);
+
 static void toggle(int i) {
     repaint = 1;
     if (i == 0) DestroyWindow(window);
@@ -248,6 +275,13 @@ static void beginMove(HWND h, POINT mouse) {
     grabOffset = (POINT){mouse.x - bounds.left, mouse.y - bounds.top};
     SetCapture(h);
     movingWindow = h;
+    if (h == window) {
+        if (dock.anchor) {
+            snapTo(FREE, -1);
+            grabOffset.x = min(grabOffset.x, max(1, (int)round(opt.width * dpi) - px(12)));
+        }
+        releaseDock();
+    }
 }
 static void moveToPointer(HWND h, LPARAM lp) {
     POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
@@ -281,7 +315,20 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
     if (!locked && moveEvent(h, msg, wp, lp)) return 0;
     switch (msg) {
+    case WM_MOUSEWHEEL:
+        // With inactive-window scrolling disabled, Windows can send the wheel
+        // to the focused visualizer even when the pointer is over Settings.
+        if (panel && IsWindowVisible(panel)) {
+            POINT at = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            HWND target = WindowFromPoint(at);
+            if (target == panel || IsChild(panel, target)) return SendMessageW(panel, msg, wp, lp);
+        }
+        break;
+    case WM_APP + 3:
+        if (dock.anchor) snapTo(dock.anchor, -1);
+        return 0;
     case WM_SETTINGCHANGE:
+        if (dock.anchor) PostMessageW(h, WM_APP + 3, 0, 0);
         readMotionPreference();
         break;
     case WM_APP + 1:
@@ -314,7 +361,9 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         fonts();
         repaint = 1;
         RECT *target = (RECT *)lp;
-        if (!locked)
+        if (dock.anchor && !locked)
+            PostMessageW(h, WM_APP + 3, 0, 0);
+        else if (!locked)
             SetWindowPos(h, NULL, target->left, target->top, target->right - target->left,
                          target->bottom - target->top, SWP_NOACTIVATE | SWP_NOZORDER);
         else
@@ -322,10 +371,14 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_DISPLAYCHANGE:
+        if (dock.anchor) PostMessageW(h, WM_APP + 3, 0, 0);
         checkDesktop = 0;
         break;
+    case WM_ENTERSIZEMOVE:
+        if (!locked) releaseDock();
+        break;
     case WM_SIZE:
-        if (adjustingSize) {
+        if (adjustingSize || applyingDock || dock.anchor) {
             repaint = 1;
             return 0;
         }
@@ -337,7 +390,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_GETMINMAXINFO:
-        ((MINMAXINFO *)lp)->ptMinTrackSize = (POINT){px(520), px(104)};
+        ((MINMAXINFO *)lp)->ptMinTrackSize = (POINT){dock.anchor ? px(265) : px(520), px(104)};
         return 0;
     case WM_NCCALCSIZE:
         return 0;
@@ -354,10 +407,6 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_LBUTTONDOWN: {
         int item = action(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), r.right);
-        if (item == QUICK_FOLD) {
-            foldControls(!expanded || closingDrawer);
-            return 0;
-        }
         if (item >= 0) {
             toggle(item);
             return 0;
@@ -380,7 +429,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                     SetCursor(LoadCursor(NULL, dividers[k].axis ? IDC_SIZENS : IDC_SIZEWE));
                     return TRUE;
                 }
-                if (p.y < px(37)) {
+                if (p.y < dragHeight(r.bottom)) {
                     SetCursor(LoadCursor(NULL, IDC_SIZEALL));
                     return TRUE;
                 }
@@ -397,12 +446,15 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         if (pressed == 1 && (abs(pos.x - origin.x) > px(4) || abs(pos.y - origin.y) > px(4))) {
-            if (origin.y < px(37)) {
+            if (origin.y < dragHeight(r.bottom)) {
                 pressed = 0;
                 POINT p = origin;
                 ClientToScreen(h, &p);
+                POINT next = pos;
+                ClientToScreen(h, &next);
                 beginMove(h, p);
-                moveToPointer(h, lp);
+                ScreenToClient(h, &next);
+                moveToPointer(h, MAKELPARAM(next.x, next.y));
                 return 0;
             }
             pressed = 2;
@@ -440,8 +492,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 resetGraph = 1;
                 changed();
             }
-        } else if (pressed == 1)
-            foldControls(!expanded || closingDrawer);
+        }
         pressed = 0;
         dragSource = dragTarget = dragSplit = -1;
         if (GetCapture() == h) ReleaseCapture();
@@ -463,8 +514,14 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (wp == 'L') toggle(QUICK_LAYOUT);
             if (wp == 'D') setLock(!locked);
             if (wp >= '1' && wp < '1' + MODE_COUNT) changeMode(wp - '1');
-            if (wp == VK_TAB) foldControls(!expanded || closingDrawer);
-            if (wp == VK_ESCAPE) foldControls(0);
+            if (wp == VK_TAB) {
+                keyboardTools = !keyboardTools;
+                repaint = 1;
+            }
+            if (wp == VK_ESCAPE) {
+                keyboardTools = 0;
+                repaint = 1;
+            }
         }
         return 0;
     case WM_ERASEBKGND:
@@ -533,6 +590,12 @@ static int start(size_t length) {
     ShowWindow(window, SW_SHOWNOACTIVATE);
     taskCreated = RegisterWindowMessageW(L"TaskbarCreated");
     trayAdd();
+    if (dock.anchor)
+        snapTo(dock.anchor, -1);
+    else if (*dock.device && !restoreLock) {
+        Screens s = screens();
+        snapTo(FREE, s.current);
+    }
     if (restoreLock) setLock(1);
     return 1;
 }
@@ -578,7 +641,7 @@ int meter_read(double *audio, size_t n) {
     } while (IsIconic(window) || (locked && covered));
     QueryPerformanceCounter(&started);
     selectMeters();
-    advanceDrawer();
+
     // Transparent pixels don't receive mouse messages, so also check the
     // cursor against the client rectangle when color keying is enabled.
     if (opt.clear && !locked) {
@@ -592,11 +655,12 @@ int meter_read(double *audio, size_t n) {
             }
         }
     }
+    expanded = !locked && (keyboardTools || showHandle);
     // Transform one zero block on silence, then keep the last FFT until audio resumes.
     if (paused || (silent && wasSilent) || (!silent && !received)) return 0;
     wasSilent = silent;
     // Only FFT and instantaneous views need a contiguous sample buffer.
-    int fft = showing(SPECTRUM) || showing(SPECTROGRAM);
+    int fft = showing(SPECTRUM) || showing(SPECTROGRAM) || showing(WAVEFORM);
     int waveform = showing(STEREO) || showing(SCOPE);
     if (fft || waveform) {
         double *target = fft ? audio : trace;
@@ -668,11 +732,13 @@ void meter_draw(const double *db, size_t n, int fresh) {
     }
     static int moving = 1, prevRate = -1;
     static ULONGLONG tail;
-    if (fresh || (!silent && !paused && received))
-        tail = GetTickCount64() + (showing(SPECTROGRAM) ? 640 * style.heatSpeed + 120
-                                   : showing(WAVEFORM)  ? 5400
-                                   : opt.meters         ? style.rmsTime + 120
-                                                        : 410);
+    if (fresh || (!silent && !paused && received)) {
+        int holdMs = showing(WAVEFORM) ? 5400 : 410;
+        if (showing(SPECTROGRAM)) holdMs = max(holdMs, 640 * style.heatSpeed + 120);
+        if (opt.meters)
+            holdMs = max(holdMs, max(style.rmsTime, dynamics.peakMs) + 120000 / dynamics.decayDb + 120);
+        tail = GetTickCount64() + holdMs;
+    }
     int scrolling = (mode || meterCount > 1 || opt.meters) && !paused && GetTickCount64() < tail;
     advanceMedia();
     if (!scrolling && !fresh && !moving && !repaint && prevRate == rate) {
@@ -721,6 +787,8 @@ void meter_draw(const double *db, size_t n, int fresh) {
 
     if (rate && !paused) displayRate = rate;
     if (!displayRate) displayRate = 48000;
+    if (fresh && showing(WAVEFORM)) stampFrequency(&audioHistory, dominantHz(db, n, displayRate));
+    updateLiveLevel(display.live ? averagePeak(&audioHistory) : 0);
     double lo = opt.low, hi = opt.high, ratio = hi / lo;
     if (showInfo) {
         topDb = -120;
@@ -835,14 +903,14 @@ void meter_draw(const double *db, size_t n, int fresh) {
                 box((a.left + a.right) / 2, a.top, 2, a.bottom - a.top, GREEN);
         }
     }
-    drawDrawer(w, h);
+    drawToolbar(w, h);
     RECT visible;
     if (GetClipBox(screen, &visible) != NULLREGION)
         BitBlt(screen, visible.left, visible.top, visible.right - visible.left, visible.bottom - visible.top,
                dc, visible.left, visible.top, SRCCOPY);
     SelectObject(dc, GetStockObject(SYSTEM_FONT));
     ReleaseDC(window, screen);
-    if (paused && !panelMoving && !repaint && !closingDrawer && openness >= expanded)
+    if (paused && !panelMoving && !repaint)
         waitFrame(60);
     else
         pace();

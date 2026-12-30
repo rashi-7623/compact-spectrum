@@ -1,4 +1,4 @@
-param([string]$Output='Compact.exe',[switch]$Test)
+param([string]$Output='Compact.exe',[switch]$Test,[switch]$TestUI)
 $ErrorActionPreference='Stop'
 Set-Location $PSScriptRoot
 $env:Path="$env:LOCALAPPDATA\Programs\Blood\bin;$env:LOCALAPPDATA\Programs\Blood\llvm\bin;$env:Path"
@@ -20,6 +20,12 @@ if ($Test) {
     & ./native/core.exe
     if($LASTEXITCODE){exit $LASTEXITCODE}
     blood test
+    if($LASTEXITCODE){exit $LASTEXITCODE}
+}
+if ($TestUI) {
+    clang -O1 tests/windows_ui.c -o native/ui-test.exe -luser32 -lgdi32 -lole32 -luuid -ldwmapi -lcomdlg32 -lshell32 -lgdiplus -lmsimg32 -lmfplat -lmfuuid -lmfreadwrite -lwindowscodecs
+    if($LASTEXITCODE){exit $LASTEXITCODE}
+    & ./native/ui-test.exe
     if($LASTEXITCODE){exit $LASTEXITCODE}
 }
 blood build -o $Output

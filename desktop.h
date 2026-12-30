@@ -276,7 +276,10 @@ static void setLock(int value) {
                      savedRect.right - savedRect.left, savedRect.bottom - savedRect.top,
                      SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOACTIVATE);
         locked = 0;
-        resizeMain(w, h);
+        if (dock.anchor)
+            snapTo(dock.anchor, -1);
+        else
+            resizeMain(w, h);
     }
     appearance();
     changed();

@@ -127,7 +127,7 @@ static int scopeStart(const double *data, int frames, int count, int channel, in
 typedef struct {
     int live, minimum, maximum, responseMs, colorTrim, waveLinear, waveFloor;
 } Display;
-#define FIXED_DISPLAY ((Display){0, 75, 1200, 720, 0, 1, -60})
+#define FIXED_DISPLAY ((Display){0, 75, 1200, 1200, 0, 1, -60})
 static Display display = FIXED_DISPLAY;
 static int displayValid(Display d) {
     return (unsigned)d.live <= 1 && d.minimum >= 10 && d.minimum < d.maximum && d.maximum <= 3200 &&

@@ -65,6 +65,7 @@ static void preset(int save) {
         p.primary = mode;
         lstrcpyW(p.path, background);
         if (!*ini || !WritePrivateProfileStructW(L"Presets", slots[slot], &p, sizeof p, ini) ||
+            !WritePrivateProfileStructW(L"PresetDynamics", slots[slot], &dynamics, sizeof dynamics, ini) ||
             !WritePrivateProfileStructW(L"PresetLayout", slots[slot], &layout, sizeof layout, ini) ||
             !WritePrivateProfileStructW(L"PresetDisplay", slots[slot], &display, sizeof display, ini) ||
             !WritePrivateProfileStructW(L"PresetVisuals", slots[slot], &style, sizeof style, ini))
@@ -98,6 +99,11 @@ static void preset(int save) {
         upgradeVisual();
     }
     hold = opt.peak;
+    Dynamics dyn;
+    dynamics =
+        GetPrivateProfileStructW(L"PresetDynamics", slots[slot], &dyn, sizeof dyn, ini) && validDynamics(dyn)
+            ? dyn
+            : DEFAULT_DYNAMICS;
     Arrangement savedLayout;
     layout = GetPrivateProfileStructW(L"PresetLayout", slots[slot], &savedLayout, sizeof savedLayout, ini) &&
                      validLayout(savedLayout)
