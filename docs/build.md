@@ -4,6 +4,8 @@ The C11 rendering and audio history code is shared. Windows uses Blood for the F
 
 ## Windows x64
 
+See the [Windows development checkpoint](windows-development.md) for current UI work and acceptance tests.
+
 Use PowerShell with Blood and its LLVM tools installed in `%LOCALAPPDATA%\Programs\Blood`. The alpha was built with Blood 0.0.25.
 
 ```powershell
