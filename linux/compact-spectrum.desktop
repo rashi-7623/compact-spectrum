@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Compact Spectrum
+Comment=Visualize desktop audio
+Exec=compact-spectrum
+Icon=compact-spectrum
+Terminal=false
+Categories=AudioVideo;Audio;
