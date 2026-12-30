@@ -35,12 +35,45 @@ static void go(int page) {
     clickAt(-80, railY(page));
     assert(tab == page);
 }
+static void keyboardActions(void) {
+    go(PRESETS);
+    work.rail = 317;
+    int previous = mode;
+    focused = 2;
+    assert(rowAt(focused).kind == STREAM);
+    panelKey(VK_LEFT);
+    panelKey(VK_RIGHT);
+    assert(mode == previous && work.rail == 317);
+    go(LAYOUT);
+    focused = 1;
+    assert(rowAt(focused).kind == EQUALIZE);
+    panelKey(VK_LEFT);
+    panelKey(VK_RIGHT);
+    assert(work.rail == 317);
+    panelKey(VK_RETURN);
+    assert(work.rail == 0);
+    go(METERS);
+    focused = mode;
+    panelKey(VK_LEFT);
+    assert(showing(previous) && mode == previous);
+    panelKey(VK_RIGHT);
+    assert(tab == TUNE && tune == previous);
+    go(COLORS);
+    for (focused = 0; focused < rowCount() && rowAt(focused).kind != MEDIA; focused++) {}
+    assert(focused < rowCount());
+    wcscpy(background, L"test-background.png");
+    SendMessageW(panel, WM_KEYDOWN, VK_RIGHT, 0);
+    assert(*background && strstr(panelHint(), "Remove"));
+    SendMessageW(panel, WM_KEYDOWN, VK_RETURN, 0);
+    assert(!*background);
+}
 int main(void) {
     initPanel();
     assert(dragHeight(600) > px(37));
     assert(dragHeight(px(104)) > px(37));
     assert(action(px(22), px(21), 800) == QUICK_SETTINGS);
     assert(action(px(172), px(21), 800) == 3);
+    keyboardActions();
     go(PLACEMENT);
     int y = rowY(2);
     clickAt(310, y + 51);

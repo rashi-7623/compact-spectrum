@@ -156,7 +156,7 @@ static void animatedChoices(Motion *motion, int *value, const char **names, int 
         centeredText(pt((int)round(start + width * (j + .5) - 2)), pt(y + 15), textFont,
                      j == choiceIndex(value) ? WHITE : DIM, names[j], TA_CENTER);
 }
-static int hoveredRow = -1, keyboardFocus, hoverX;
+static int hoveredRow = -1, keyboardFocus, hoverX, removeSelected;
 static void paintModes(void) {
     selectMeters();
     for (int i = 0; i < MODE_COUNT; i++) {
@@ -300,8 +300,9 @@ static void paintRow(Row row, int y, int idx) {
                               : opt.end);
         break;
     case MEDIA:
-        segment(156, y, 192, *background ? "Replace..." : "Choose...", mediaShown());
-        segment(348, y, 120, "Remove", 0);
+        segment(156, y, 192, *background ? "Replace..." : "Choose...",
+                keyboardFocus && idx == focused ? !removeSelected : mediaShown());
+        segment(348, y, 120, "Remove", keyboardFocus && idx == focused && removeSelected);
         break;
     case EQUALIZE:
         segment(156, y, 312, "Equal sizes", 0);
@@ -344,6 +345,10 @@ static const char *panelHint(void) {
     }
     if (tab == PRESETS && i == 1 && focused == 1) return presetHint;
     Row r = rowAt(i);
+    if (r.kind == MEDIA && keyboardFocus && i == focused)
+        return removeSelected ? "Remove the background from this layout. The file stays on disk."
+               : *background ? "Enter chooses a file. Press Right to select Remove."
+                             : "Press Enter to choose a background picture or video.";
     if (r.kind == STREAM) return "Show two wide waveforms with a slim stereo meter between them.";
     if (r.kind == PAINT) return "Choose a ramp, reverse it or edit three colors for this meter.";
     if (r.value == &work.sensitivity)
@@ -461,6 +466,7 @@ static void openPage(int id, int meter) {
     slideDirection = id >= tab ? 1 : -1;
     entrance = (Motion){0, 1, clockMs(), &entrance};
     focused = hoveredRow = -1;
+    removeSelected = 0;
     tab = id;
     tune = meter;
     scrollY = scrollMemory[pageKey()];
@@ -827,6 +833,7 @@ static void panelClick(int x, int y) {
 }
 static void panelKey(int key) {
     measureSheet();
+    if (key != VK_RIGHT && key != VK_RETURN && key != VK_SPACE) removeSelected = 0;
     int count = rowCount();
     if (key == VK_HOME || key == VK_END || key == VK_PRIOR || key == VK_NEXT) {
         int step = max(1, (listBottom() - listTop()) / 60);
@@ -851,6 +858,7 @@ static void panelKey(int key) {
     if (!d && key != VK_RETURN && key != VK_SPACE) return;
     int i = focused;
     if (tab == METERS && i < MODE_COUNT) {
+        if (key == VK_LEFT) return;
         if (key == VK_RETURN || key == VK_RIGHT) {
             openPage(TUNE, i);
         } else {
@@ -901,6 +909,16 @@ static void panelKey(int key) {
         if (!d) x = locked ? 185 : 410;
         break;
     case MEDIA:
+        if (d) {
+            removeSelected = d > 0 && *background;
+            InvalidateRect(panel, NULL, FALSE);
+            return;
+        }
+        if (removeSelected) x = 410;
+        removeSelected = 0;
+        break;
+    case STREAM:
+    case EQUALIZE:
         if (d) return;
         break;
     default:
@@ -960,6 +978,7 @@ static LRESULT CALLBACK panelProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         if (!locked) SetFocus(window);
         return 0;
     case WM_LBUTTONDOWN:
+        removeSelected = 0;
         keyboardFocus = 0;
         panelClick(((int)round(GET_X_LPARAM(lp) / panelScale) - RAIL), round(GET_Y_LPARAM(lp) / panelScale));
         return 0;
