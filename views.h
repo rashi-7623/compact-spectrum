@@ -324,8 +324,11 @@ static void drawScope(int l, int t, int w, int h, uint32_t grid, const double *p
 // Show signed sample extrema, not a mirrored envelope. Preserve narrow
 // transients even when hundreds of samples collapse into one screen column.
 static void drawLongTrace(int l, int t, int w, int h, uint32_t grid) {
-    if (!trace || traceFrames < 2) return;
-    int len = min(traceFrames, max(2, displayRate * work.traceMs / 1000));
+    const double *history = longTrace ? longTrace : trace;
+    int frames = longTrace ? longTraceFrames : traceFrames;
+    int hz = longTrace ? longTraceRate : displayRate;
+    if (!history || frames < 2) return;
+    int len = traceSpan(frames, hz, work.traceMs);
     int center = t + h / 2;
     static Zoom traceZoom;
     double gain = .48 * h * work.traceGain / 100. * viewGain(&traceZoom, livePeak, 1., frameTime, paused);
@@ -335,12 +338,19 @@ static void drawLongTrace(int l, int t, int w, int h, uint32_t grid) {
         int first = x * len / w, end = max(first + 1, (x + 1) * len / w);
         double lo = 1e9, hi = -1e9;
         for (int i = first; i < end; i++) {
-            const double *v = trace + 2 * (traceFrames - len + i);
+            const double *v = history + 2 * (frames - len + i);
             double a = work.traceChannel == 3 ? (v[0] + v[1]) * .5 : v[work.traceChannel == 2];
             double b = work.traceChannel ? a : v[1];
             lo = fmin(lo, fmin(a, b));
             hi = fmax(hi, fmax(a, b));
         }
+#ifdef _WIN32
+        // Exact silence uses only the optional muted grid, never signal ink.
+        if (!lo && !hi) {
+            last = center;
+            continue;
+        }
+#endif
         int top = center - (int)round(fmin(h * .48, fmax(-h * .48, hi * gain)));
         int bottom = center - (int)round(fmin(h * .48, fmax(-h * .48, lo * gain)));
         int anchor = work.traceFill ? center : last;

@@ -1,5 +1,12 @@
 // Windows shared-mode loopback. Convert the endpoint mix into interleaved stereo.
+static void resetLongHistory(void) {
+    if (longRing) memset(longRing, 0, LONG_TRACE_CAPACITY * 2 * sizeof(double));
+    longCursor = 0;
+    longQuiet = LONG_TRACE_CAPACITY;
+    longDirty = 1;
+}
 static void disconnect(void) {
+    if (rate || capture) resetLongHistory();
     if (client) IAudioClient_Stop(client);
     if (capture) IAudioCaptureClient_Release(capture);
     if (client) IAudioClient_Release(client);
@@ -7,6 +14,7 @@ static void disconnect(void) {
     endpoint = NULL;
     capture = NULL;
     client = NULL;
+    if (rate && panel) InvalidateRect(panel, NULL, FALSE);
     rate = 0;
 }
 #define TRY(x)                                                                                         \
@@ -47,6 +55,8 @@ static void connectOutput(size_t length) {
     quietSamples = length;
     resetGraph = 1;
     memset(ring, 0, length * sizeof(double));
+    resetLongHistory();
+    if (panel) InvalidateRect(panel, NULL, FALSE);
 end:
     if (!ok) disconnect();
     if (dev) IMMDevice_Release(dev);
@@ -67,6 +77,7 @@ static void pollAudio(size_t length) {
         checkAt = now + 1200;
     }
     received = 0;
+    int span = traceSpan(LONG_TRACE_CAPACITY, rate ? rate : longTraceRate, 180);
     for (int packet = 0; capture && packet < 64; packet++) {
         BYTE *data = NULL;
         UINT32 frames = 0;
@@ -105,6 +116,19 @@ static void pollAudio(size_t length) {
                 ring[cursor++] = v[c];
             }
             if (cursor == length) cursor = 0;
+            // Separate history; never change the FFT ring or its quiet gate.
+            if (longRing) {
+                longRing[2 * longCursor] = v[0];
+                longRing[2 * longCursor + 1] = v[1];
+                if (++longCursor == LONG_TRACE_CAPACITY) longCursor = 0;
+                if (v[0] || v[1]) {
+                    longQuiet = 0;
+                    longDirty = 1;
+                } else if (longQuiet < span) {
+                    longQuiet++;
+                    longDirty = 1;
+                }
+            }
         }
         IAudioCaptureClient_ReleaseBuffer(capture, frames);
     }
@@ -112,6 +136,7 @@ static void pollAudio(size_t length) {
         memset(ring, 0, length * sizeof(double));
         quietSamples = length;
     }
+    if (longRing && (now - lastPacket > 90 || !capture) && longQuiet < span) resetLongHistory();
     if (received || paused)
         audioHistory.silenceClock = now;
     else if (now - lastPacket > 90)
@@ -130,4 +155,19 @@ static void snapshotTrace(const double *ordered, size_t length) {
     else
         copyRing(trace, length);
     traceEnd = captureEnd;
+}
+// Publish up to the full selectable 180 ms, so changing Time span while
+// frozen can still read the same historical interval. Unfilled history is zero.
+static int snapshotLongTrace(void) {
+    if (!longRing || !longTrace || !longDirty) return 0;
+    int hz = rate ? rate : (longTraceRate ? longTraceRate : (displayRate ? displayRate : 48000));
+    int frames = traceSpan(LONG_TRACE_CAPACITY, hz, 180);
+    int first = (longCursor + LONG_TRACE_CAPACITY - frames) % LONG_TRACE_CAPACITY;
+    int contiguous = min(frames, LONG_TRACE_CAPACITY - first);
+    memcpy(longTrace, longRing + first * 2, contiguous * 2 * sizeof(double));
+    memcpy(longTrace + contiguous * 2, longRing, (frames - contiguous) * 2 * sizeof(double));
+    longTraceFrames = frames;
+    longTraceRate = hz;
+    longDirty = 0;
+    return 1;
 }

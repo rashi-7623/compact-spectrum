@@ -21,6 +21,9 @@ static LPWSTR endpoint;
 static int channels, bits, fp;
 static double *ring;
 static size_t cursor;
+enum { LONG_TRACE_CAPACITY = 34560 }; // 180 ms at 192 kHz.
+static double *longRing;
+static int longCursor, longQuiet = LONG_TRACE_CAPACITY, longDirty = 1;
 static ULONGLONG captureEnd; // The live ring clock; advances even while the displayed trace is frozen.
 static ULONGLONG checkAt, lastPacket;
 static HWND window;
@@ -287,6 +290,7 @@ static void toggle(int i) {
         SetWindowPos(window, pin ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
     }
     if (i == 3) {
+        if (!paused) snapshotLongTrace();
         paused = !paused;
         wasSilent = 0;
         if (!paused) resetGraph = 1;
@@ -650,6 +654,15 @@ static __declspec(noinline) int start(size_t length) {
     ring = calloc(length, sizeof(double));
     trace = calloc(length, sizeof(double));
     if (!ring || !trace) return 0;
+    longRing = calloc(LONG_TRACE_CAPACITY * 2, sizeof(double));
+    longTrace = calloc(LONG_TRACE_CAPACITY * 2, sizeof(double));
+    // If the optional history cannot be allocated, keep the existing short
+    // trace available. Settings reports the resulting effective span.
+    if (!longRing || !longTrace) {
+        free(longRing);
+        free(longTrace);
+        longRing = longTrace = NULL;
+    }
     WNDCLASSW wc = {0};
     wc.style = CS_DBLCLKS;
     wc.hIcon = LoadIconW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(101));
@@ -701,6 +714,8 @@ int meter_read(double *audio, size_t n) {
             releaseChrome();
             free(trace);
             free(ring);
+            free(longTrace);
+            free(longRing);
             DeleteObject(ui);
             DeleteObject(axis);
             DeleteObject(mono);
@@ -742,6 +757,9 @@ int meter_read(double *audio, size_t n) {
         }
     }
     expanded = !locked && (keyboardTools || showHandle);
+    // Long trace may still have visible history after the short FFT ring has
+    // fallen silent. Publish its final zero frame independently of that gate.
+    if (!paused && showing(LONG_TRACE) && snapshotLongTrace()) repaint = 1;
     // Transform one zero block on silence, then keep the last FFT until audio resumes.
     if (paused || (silent && wasSilent) || (!silent && !received)) return 0;
     wasSilent = silent;
@@ -1027,6 +1045,7 @@ static void pumpModalAudio(void) {
             hann[i] = .5 - .5 * cos(6.283185307179586 * i / N);
     pollAudio(2 * N);
     snapshotTrace(NULL, 2 * N);
+    if (showing(LONG_TRACE)) snapshotLongTrace();
     meter_analyze(hann, N, trace, 2 * N, re, N, im, N, db, N / 2);
     meter_draw(db, N / 2, rate);
     modalFrame = 0;

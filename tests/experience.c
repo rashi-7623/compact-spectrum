@@ -192,7 +192,12 @@ static HRESULT STDMETHODCALLTYPE fixtureRelease(IAudioCaptureClient *self, UINT3
     (void)self; (void)frames;
     return S_OK;
 }
-static IAudioCaptureClientVtbl fixtureMethods = {.GetBuffer = fixtureGet, .ReleaseBuffer = fixtureRelease};
+static ULONG STDMETHODCALLTYPE fixtureReleaseInterface(IAudioCaptureClient *self) {
+    (void)self;
+    return 1;
+}
+static IAudioCaptureClientVtbl fixtureMethods = {
+    .Release = fixtureReleaseInterface, .GetBuffer = fixtureGet, .ReleaseBuffer = fixtureRelease};
 static IAudioCaptureClient fixtureCapture = {&fixtureMethods};
 static void fixtureFeed(int first, int count) {
     fixtureFrames = count;
@@ -294,6 +299,153 @@ static void frozenStereo(void) {
     plot = (Plot){0};
     DestroyWindow(window);
     window = NULL;
+}
+// Verify the native Windows long history with the same isolated packet source.
+static float traceFixtureValue(int sample, int channel) {
+    return (float)(((sample * (channel ? 3 : 1) + (channel ? 31 : 1)) % 31789 + 1) / 32768.);
+}
+static void traceFixtureFeed(int first, int count, int zero) {
+    fixtureFrames = count;
+    for (int i = 0; i < count; i++)
+        for (int c = 0; c < 2; c++)
+            fixturePacket[2 * i + c] = zero ? 0 : traceFixtureValue(first + i, c);
+}
+static void longHistory(void) {
+    static double raw[16384], snapshot[16384], fft[16384];
+    static double extended[LONG_TRACE_CAPACITY * 2], extendedRing[LONG_TRACE_CAPACITY * 2],
+                  saved[LONG_TRACE_CAPACITY * 2];
+    static uint32_t pixels[600 * 100];
+    window = CreateWindowW(L"STATIC", L"", WS_POPUP, 0, 0, 600, 100, NULL, NULL, NULL, NULL);
+    expect("Long trace: hidden client", window != NULL);
+    if (!window) return;
+    opt = defaults;
+    opt.meters = opt.grid = opt.labels = 0;
+    display = FIXED_DISPLAY;
+    work = INITIAL_WORKSPACE;
+    style = automatic;
+    mode = LONG_TRACE;
+    options = (Options){.extra = {SPECTRUM + 1}};
+    trace = snapshot;
+    ring = raw;
+    longTrace = extended;
+    longRing = extendedRing;
+    traceFrames = 8192;
+    locked = expanded = paused = 0;
+    checkAt = UINT64_MAX;
+    channels = 2;
+    fp = 1;
+    capture = &fixtureCapture;
+    for (int k=0;k<5;k++) {
+        rate = displayRate = (int[]){44100,48000,96000,192000,384000}[k];
+        cursor = captureEnd = traceEnd = quietSamples = 0;
+        wasSilent = silent = 0;
+        memset(raw, 0, sizeof raw);
+        resetLongHistory();
+        historyReset(&audioHistory, rate);
+        // More than a full extended buffer, and unequal packet sizes crossing
+        // both ring boundaries. Verify every copied stereo sample independently.
+        const int total = LONG_TRACE_CAPACITY + 7381;
+        for (int at=0;at<total;) {
+            int count = min(3001,total-at);
+            traceFixtureFeed(at,count,0);
+            meter_read(fft,16384);
+            at += count;
+        }
+        int capacity = min(LONG_TRACE_CAPACITY, rate * 180 / 1000);
+        int actual = min(capacity, rate * 150 / 1000);
+        int mismatches = 0;
+        for(int i=0;i<capacity;i++)
+            for(int c=0;c<2;c++)
+                mismatches += longTrace[2*i+c] != (double)traceFixtureValue(total-capacity+i,c);
+        printf("Long trace at %d Hz: max=%d, actual150=%d (%.3f ms), %d sample mismatches\n",
+               rate, longTraceFrames, traceSpan(longTraceFrames,longTraceRate,150),
+               traceSpan(longTraceFrames,longTraceRate,150)*1000./rate,mismatches);
+        expect("Long trace: correct max span, wrap and L/R sample order",
+               longTraceFrames==capacity && longTraceRate==rate && !mismatches &&
+               traceSpan(longTraceFrames,longTraceRate,150)==actual);
+        int shortMismatch = 0;
+        for(int i=0;i<8192;i++)
+            for(int c=0;c<2;c++)
+                shortMismatch += trace[2*i+c] != (double)traceFixtureValue(total-8192+i,c);
+        expect("Long trace: short FFT and scope samples unchanged",
+               traceFrames == 8192 && captureEnd == total && traceEnd == total &&
+               !shortMismatch && !memcmp(trace,fft,sizeof fft));
+    }
+    tab=TUNE; tune=LONG_TRACE; measureSheet();
+    for(int i=0;i<rowCount();i++) if(rowAt(i).value==&work.traceMs) hoveredRow=i;
+    const char *hint=panelHint();
+    printf("Long trace cap help: %s\n",hint);
+    expect("Long trace: setting discloses effective high-rate cap", strstr(hint,"90.0 ms")!=NULL);
+    hoveredRow=-1;
+    // Freeze even when the Long trace pane has been hidden. Its current
+    // ring is captured at the freeze event and then never overwritten.
+    rate=displayRate=192000;
+    resetLongHistory();
+    cursor=captureEnd=traceEnd=0;
+    memset(raw,0,sizeof raw);
+    mode=SPECTRUM; options=standard;
+    traceFixtureFeed(11,4500,0); meter_read(fft,16384);
+    toggle(3);
+    int oldFrames=longTraceFrames,oldRate=longTraceRate;
+    memcpy(saved,longTrace,sizeof saved);
+    mode=LONG_TRACE;
+    traceFixtureFeed(4511,441,0); meter_read(fft,16384);
+    expect("Long trace: freeze snapshots hidden pane and retains data",
+           paused && oldFrames==34560 && oldRate==192000 && !memcmp(saved,longTrace,sizeof saved));
+    disconnect(); rate=48000; capture=&fixtureCapture;
+    traceFixtureFeed(73,240,0);meter_read(fft,16384);
+    expect("Long trace: rate reset does not affect frozen snapshot",
+           longTraceFrames==oldFrames && longTraceRate==oldRate && !memcmp(saved,longTrace,sizeof saved));
+    toggle(3);
+    traceFixtureFeed(313,240,0);meter_read(fft,16384);
+    int wrong=0;
+    for(int i=0;i<8640;i++)for(int c=0;c<2;c++) {
+        double ref=i<8160?0:(double)traceFixtureValue(73+i-8160,c);
+        wrong+=longTrace[2*i+c]!=ref;
+    }
+    expect("Long trace: resume from reset zero-pads prehistory without stale samples",
+           !paused && longTraceRate==48000 && longTraceFrames==8640 && !wrong);
+    // At high sample rate, short silence arrives first; the longer pane
+    // must still advance until its final silent window is published.
+    rate=displayRate=192000; resetLongHistory(); cursor=captureEnd=traceEnd=0;
+    memset(raw,0,sizeof raw); silent=wasSilent=0;
+    traceFixtureFeed(0,8192,0);meter_read(fft,16384);
+    traceFixtureFeed(0,8192,1);meter_read(fft,16384);
+    int still=0;
+    for(int i=0;i<longTraceFrames*2;i++) still+=longTrace[i]!=0;
+    expect("Long trace: older signal remains after short ring silence", silent && still>0);
+    for(int i=0;i<4;i++){traceFixtureFeed(0,8192,1);meter_read(fft,16384);}
+    int remaining=0;
+    for(int i=0;i<longTraceFrames*2;i++) remaining+=longTrace[i]!=0;
+    expect("Long trace: independent silence flush reaches the displayed buffer",
+           silent && wasSilent && !remaining && !longDirty);
+    // Signed extrema older than 8192 frames must remain visible in 150 ms.
+    plot=(Plot){.data=pixels,.stride=600,.right=600,.bottom=100};
+    activePaint=LONG_TRACE;
+    work.traceMs=150;work.traceGain=100;work.traceFill=1;opt.grid=0;
+    int len=28800,base=longTraceFrames-len;
+    longTrace[(base+len/5)*2]=.9;
+    longTrace[(base+len*2/5)*2+1]=-.6;
+    for(int c=0;c<4;c++) {
+        work.traceChannel=c;memset(pixels,0,sizeof pixels);
+        drawLongTrace(0,0,600,100,0x202020);
+        int high=pixels[30*600+120]!=0,low=pixels[64*600+240]!=0;
+        expect("Long trace: signed past extrema and channel selection",
+               high==(c==0||c==1||c==3) && low==(c==0||c==2||c==3));
+    }
+    memset(longTrace,0,sizeof extended);
+    for(int fill=0;fill<2;fill++)for(int grid=0;grid<2;grid++) {
+        work.traceFill=fill;work.traceChannel=0;opt.grid=grid;memset(pixels,0,sizeof pixels);
+        drawLongTrace(0,0,600,100,0x202020);
+        int wrongPixels=0;
+        for(int i=0;i<600*100;i++)wrongPixels+=pixels[i]!=(grid&&i/600==50?0x202020:0);
+        expect("Long trace: silent center only uses the muted grid", !wrongPixels);
+    }
+    capture=NULL;ring=trace=longRing=longTrace=NULL;
+    traceFrames=longTraceFrames=longTraceRate=rate=displayRate=0;
+    checkAt=lastPacket=0;opt=defaults;options=standard;style=automatic;work=INITIAL_WORKSPACE;
+    plot=(Plot){0};
+    DestroyWindow(window);window=NULL;
 }
 // Dense canvases must display signal, not just the toolbar or separators.
 // Prime the heat history before freezing: a freshly frozen spectrogram has
@@ -581,6 +733,7 @@ int main(void) {
     help();
     levelSettings();
     frozenStereo();
+    longHistory();
     for (int step = 2; step <= 4; step++) {
         compactLayout(800, step * .5);
         compactLayout(265, step * .5);

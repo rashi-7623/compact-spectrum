@@ -11,6 +11,12 @@
 static int animationMode = 1;
 static int locked, expanded, paused, resetGraph, rate, traceFrames, hold = 1;
 static double *trace, frameTime;
+// Optional longer sample snapshot; other backends retain the short trace.
+static double *longTrace;
+static int longTraceFrames, longTraceRate;
+static int traceSpan(int capacity, int hz, int ms) {
+    return (int)min((int64_t)capacity, max(2, (int64_t)hz * ms / 1000));
+}
 static uint64_t traceEnd; // End of the displayed sample timeline, not an independently advancing capture clock.
 static double scale = 1;
 static int px(int v) { return (int)round(v * scale); }

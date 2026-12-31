@@ -208,11 +208,25 @@ static void settingGlyph(const int *value, int cy) {
         if (value != &layout.shape || layout.shape != ACROSS) box(x - r, y - pt(1), 2 * r, w, DIM);
     }
 }
+static double effectiveLongMs(int *hz) {
+    *hz = paused ? (longTraceRate ? longTraceRate : displayRate) : (rate ? rate : displayRate);
+    if (!*hz) return -1;
+    int capacity = longTrace ? LONG_TRACE_CAPACITY : traceFrames;
+    return traceSpan(capacity, *hz, work.traceMs) * 1000. / *hz;
+}
 static void paintRow(Row row, int y, int idx) {
     int icon = row.value == &opt.grid || row.value == &display.live || row.value == &opt.light ||
                row.value == &layout.shape;
     if (icon) settingGlyph(row.value, y + 15);
-    centeredText(pt(icon ? 51 : 20), pt(y + 15), textFont, WHITE, row.title, 0);
+    int hz;
+    double actual = row.value == &work.traceMs ? effectiveLongMs(&hz) : -1;
+    if (actual >= 0 && actual + .05 < work.traceMs) {
+        char detail[32];
+        snprintf(detail, sizeof detail, "Actual %.1f ms", actual);
+        centeredText(pt(20), pt(y + 6), textFont, WHITE, row.title, 0);
+        centeredText(pt(20), pt(y + 26), fieldFont, DIM, detail, 0);
+    } else
+        centeredText(pt(icon ? 51 : 20), pt(y + 15), textFont, WHITE, row.title, 0);
     switch (row.kind) {
     case MONITOR: {
         Screens s = screens();
@@ -355,7 +369,17 @@ static const char *panelHint(void) {
         return "100% is calibrated dB. Higher values change bar travel, not timing.";
     if (r.value == &style.rmsTime)
         return "Shorter windows react faster. Right-click the meter for Fast response.";
-    if (r.value == &work.traceMs) return "Limited by the last 8192 samples at the current sample rate.";
+    if (r.value == &work.traceMs) {
+        static char span[90];
+        int hz;
+        double ms = effectiveLongMs(&hz);
+        if (ms < 0) return "Time shown depends on the audio sample rate.";
+        if (ms + .05 < work.traceMs)
+            snprintf(span, sizeof span, "Actual %.1f ms (%.1f kHz limit).", ms, hz / 1000.);
+        else
+            snprintf(span, sizeof span, "Latest %.0f ms at %.1f kHz.", ms, hz / 1000.);
+        return span;
+    }
     if (r.value == &work.traceChannel) return "Both keeps stereo peaks. Mix averages left and right.";
     if (r.value == &work.traceGain) return "Raise gain to make the trace taller without changing volume.";
     if (r.value == &work.traceFill) return "Fill the space between the trace and the center line.";
