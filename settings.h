@@ -42,8 +42,8 @@ static void setValue(Row r, int v) {
         measureSheet();
         resetGraph = 1;
     }
-    if (r.value == &dock.depth || (r.value == &opt.zoom && dock.anchor)) snapTo(dock.anchor, -1);
     if (r.value == &opt.zoom) fonts();
+    if (r.value == &dock.depth || (r.value == &opt.zoom && dock.anchor)) snapTo(dock.anchor, -1);
     if (!dock.anchor && (r.value == &opt.zoom || r.value == &opt.width || r.value == &opt.height))
         resizeMain(opt.width, opt.height);
     if (tab == TUNE &&

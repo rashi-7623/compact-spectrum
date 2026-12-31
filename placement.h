@@ -62,7 +62,9 @@ static void snapTo(int where, int index) {
     GetWindowRect(window, &before);
     if (!dock.anchor) dock.floating = before;
     RECT a = mi.rcWork;
-    int w = round(opt.width * dpi), h = round(opt.height * dpi);
+    // Win32 can enlarge a programmatic window to its minimum track size.
+    // Apply that minimum before aligning the right/bottom edges.
+    int w = max(px(265), round(opt.width * dpi)), h = max(px(104), round(opt.height * dpi));
     RECT to = snappedBounds(a, where, w, h, round(max(minStrip(where), dock.depth) * dpi));
     if (where == FREE) {
         int left = max(a.left, min(a.right - w, dock.floating.left));

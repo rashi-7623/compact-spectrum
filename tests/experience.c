@@ -1020,6 +1020,66 @@ static void denseHitGeometry(int shape, int width, int logicalH, int count, doub
     DestroyWindow(window);
     window = NULL;
 }
+// Real native window geometry, invisible throughout. UI scale may increase
+// the effective minimum without altering the user's stored free size.
+static void snapScaleGeometry(void) {
+    opt=defaults;opt.zoom=100;opt.width=265;opt.height=104;
+    style=automatic;locked=0;panelHeight=900;panelScale=1;tab=PLACEMENT;scrollY=0;
+    dock=(Dock){.depth=180};dpi=GetDpiForSystem()/96.;fonts();
+    WNDCLASSW wc={.lpfnWndProc=proc,.hInstance=GetModuleHandleW(NULL),.lpszClassName=L"CompactHiddenSnap"};
+    if(!RegisterClassW(&wc)) { expect("Placement: hidden native class",0);return; }
+    window=CreateWindowW(wc.lpszClassName,L"",WS_OVERLAPPEDWINDOW,0,0,
+                         round(265*dpi),round(104*dpi),NULL,NULL,wc.hInstance,NULL);
+    panel=CreateWindowW(L"STATIC",L"",WS_POPUP,0,0,652,900,NULL,NULL,NULL,NULL);
+    expect("Placement: hidden native window and panel",window&&panel&&!IsWindowVisible(window)&&!IsWindowVisible(panel));
+    if(window&&panel) {
+        Screens s=screens();
+        if(s.count) {
+            RECT a=s.info[s.current].rcWork;
+            RECT initial={a.left+24,a.top+24,a.left+24+round(265*dpi),a.top+24+round(104*dpi)};
+            for(int anchor=1;anchor<=8;anchor++) {
+                for(int growSnapped=0;growSnapped<2;growSnapped++) {
+                    releaseDock();opt.zoom=100;opt.width=265;opt.height=104;fonts();
+                    SetWindowPos(window,NULL,initial.left,initial.top,initial.right-initial.left,initial.bottom-initial.top,
+                                 SWP_NOACTIVATE|SWP_NOZORDER);
+                    measureSheet();
+                    int zoomRow=findSetting(&opt.zoom,VALUE);
+                    if(zoomRow<0){expect("Placement: scale setting present",0);break;}
+                    if(growSnapped)snapTo(anchor,-1);
+                    setValue(rowAt(zoomRow),140);
+                    if(!growSnapped)snapTo(anchor,-1);
+                    RECT actual;GetWindowRect(window,&actual);
+                    RECT desired=snappedBounds(a,anchor,max(px(265),round(opt.width*dpi)),
+                                               max(px(104),round(opt.height*dpi)),
+                                               round(max(minStrip(anchor),dock.depth)*dpi));
+                    int exact=EqualRect(&actual,&desired)&&dock.anchor==anchor&&opt.width==265&&opt.height==104;
+                    printf("Scaled snap %d, changed %s: %ld,%ld-%ld,%ld expected %ld,%ld-%ld,%ld\n",
+                           anchor,growSnapped?"while snapped":"while Free",
+                           actual.left,actual.top,actual.right,actual.bottom,
+                           desired.left,desired.top,desired.right,desired.bottom);
+                    expect("Placement: scaled snap uses minimum size before anchoring",exact);
+                    snapTo(FREE,-1);GetWindowRect(window,&actual);
+                    expect("Placement: Free restores usable bounds without overwriting stored compact size",
+                           actual.right-actual.left>=min(a.right-a.left,px(265))&&
+                           actual.bottom-actual.top>=min(a.bottom-a.top,px(104))&&
+                           actual.left>=a.left&&actual.right<=a.right&&actual.top>=a.top&&actual.bottom<=a.bottom&&
+                           !dock.anchor&&opt.width==265&&opt.height==104);
+                    measureSheet();setValue(rowAt(findSetting(&opt.zoom,VALUE)),100);
+                    GetWindowRect(window,&actual);
+                    expect("Placement: reducing scale restores requested compact dimensions",
+                           EqualRect(&actual,&initial)&&opt.width==265&&opt.height==104);
+                }
+            }
+        } else expect("Placement: local work area available",0);
+    }
+    if(panel)DestroyWindow(panel);
+    if(window){
+        // Avoid the production shutdown path (tray/profile) for a test HWND.
+        SetWindowLongPtrW(window,GWLP_WNDPROC,(LONG_PTR)DefWindowProcW);
+        DestroyWindow(window);
+    }
+    panel=window=NULL;opt=defaults;dock=(Dock){.depth=180};dpi=1;fonts();
+}
 int main(void) {
     SetProcessDPIAware();
     QueryPerformanceFrequency(&frequency);
@@ -1051,6 +1111,7 @@ int main(void) {
         denseHitGeometry(ACROSS, 265, 104, 8, q * .5);
         denseHitGeometry(DOWN, 800, 300, 3, q * .5);
     }
+    snapScaleGeometry();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }
