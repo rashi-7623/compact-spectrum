@@ -54,6 +54,12 @@ static const char *presetHint = "Left / Right: slot    Space: save    Enter: loa
 static const WCHAR *slots[] = {L"slot1", L"slot2", L"slot3", L"slot4",  L"slot5",  L"slot6",
                                L"slot7", L"slot8", L"slot9", L"slot10", L"slot11", L"slot12"};
 static void preset(int save) {
+    // Serialize slot changes with the existing asynchronous profile writer.
+    finishSave(1);
+    if (writer) {
+        MessageBoxW(panel, L"Could not access the presets. Try again.", L"Compact Spectrum", MB_ICONERROR);
+        return;
+    }
     static Preset p;
     BOOL found = *ini && GetPrivateProfileStructW(L"Presets", slots[slot], &p, sizeof p, ini);
     if (save) {
@@ -65,12 +71,19 @@ static void preset(int save) {
         p.options = options;
         p.primary = mode;
         lstrcpyW(p.path, background);
-        if (!*ini || !WritePrivateProfileStructW(L"Presets", slots[slot], &p, sizeof p, ini) ||
-            !WritePrivateProfileStructW(L"PresetWorkspace", slots[slot], &work, sizeof work, ini) ||
-            !WritePrivateProfileStructW(L"PresetDynamics", slots[slot], &dynamics, sizeof dynamics, ini) ||
-            !WritePrivateProfileStructW(L"PresetLayout", slots[slot], &layout, sizeof layout, ini) ||
-            !WritePrivateProfileStructW(L"PresetDisplay", slots[slot], &display, sizeof display, ini) ||
-            !WritePrivateProfileStructW(L"PresetVisuals", slots[slot], &style, sizeof style, ini))
+        finishSave(1); // A modal confirmation may have processed other messages.
+        WCHAR temp[MAX_PATH];
+        int ok = !writer && prepareProfile(temp);
+        if (ok) {
+            ok = WritePrivateProfileStructW(L"Presets", slots[slot], &p, sizeof p, temp) &&
+                 WritePrivateProfileStructW(L"PresetWorkspace", slots[slot], &work, sizeof work, temp) &&
+                 WritePrivateProfileStructW(L"PresetDynamics", slots[slot], &dynamics, sizeof dynamics, temp) &&
+                 WritePrivateProfileStructW(L"PresetLayout", slots[slot], &layout, sizeof layout, temp) &&
+                 WritePrivateProfileStructW(L"PresetDisplay", slots[slot], &display, sizeof display, temp) &&
+                 WritePrivateProfileStructW(L"PresetVisuals", slots[slot], &style, sizeof style, temp);
+            ok = publishProfile(temp, ok);
+        }
+        if (!ok)
             MessageBoxW(panel, L"Could not save the preset.", L"Compact Spectrum", MB_ICONERROR);
         else
             presetHint = "Preset saved locally.";

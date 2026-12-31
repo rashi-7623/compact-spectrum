@@ -78,11 +78,58 @@ static struct {
     WCHAR path[2048];
 } pending;
 static HANDLE writer;
+// Stage all records in a unique file alongside the original, preserving
+// unknown sections and legacy keys. Neither a failed read nor a failed write
+// is permission to replace an existing profile with an empty one.
+static void discardProfileTemp(const WCHAR *temp) {
+    SetFileAttributesW(temp, FILE_ATTRIBUTE_NORMAL);
+    DeleteFileW(temp);
+}
+static int prepareProfile(WCHAR temp[MAX_PATH]) {
+    if (!*ini) return 0;
+    WCHAR directory[MAX_PATH];
+    lstrcpynW(directory, ini, MAX_PATH);
+    WCHAR *slash = wcsrchr(directory, L'\\');
+    if (!slash || slash == directory) return 0;
+    *slash = 0;
+    DWORD attributes = GetFileAttributesW(ini);
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+        if (GetLastError() != ERROR_FILE_NOT_FOUND) return 0;
+    } else if (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
+        return 0;
+    if (!GetTempFileNameW(directory, L"CSP", 0, temp)) return 0;
+    if (attributes != INVALID_FILE_ATTRIBUTES && !CopyFileW(ini, temp, FALSE)) {
+        discardProfileTemp(temp);
+        return 0;
+    }
+    return 1;
+}
+static int publishProfile(const WCHAR *temp, int ok) {
+    // Clear the INI cache even before discarding a failed temporary file.
+    // The cache-flush call returns zero by design; check the actual file flush.
+    WritePrivateProfileStringW(NULL, NULL, NULL, temp);
+    if (ok) {
+        HANDLE file = CreateFileW(temp, GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        ok = file != INVALID_HANDLE_VALUE;
+        if (ok) {
+            ok = FlushFileBuffers(file);
+            ok &= CloseHandle(file);
+        }
+    }
+    // Same-directory replacement is one rename, never delete + rename.
+    if (ok) ok = MoveFileExW(temp, ini, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    if (ok)
+        WritePrivateProfileStringW(NULL, NULL, NULL, ini);
+    else
+        discardProfileTemp(temp);
+    return ok;
+}
 static DWORD WINAPI storeProfile(void *unused) {
     (void)unused;
-    if (!*ini) return 0;
+    WCHAR temp[MAX_PATH];
+    if (!prepareProfile(temp)) return 0;
 #define WRITE(key, field)                                                                                    \
-    WritePrivateProfileStructW(L"Compact", key, &pending.field, sizeof pending.field, ini)
+    WritePrivateProfileStructW(L"Compact", key, &pending.field, sizeof pending.field, temp)
     BOOL ok = WRITE(L"media1", path);
     ok &= WRITE(L"display1", display);
     ok &= WRITE(L"animation1", animation);
@@ -92,14 +139,14 @@ static DWORD WINAPI storeProfile(void *unused) {
     ok &= WRITE(L"options1", options);
     ok &= WRITE(L"workspace1", workspace);
     ok &= WRITE(L"arrangement1", arrangement);
-    ok &= WritePrivateProfileStringW(L"Compact", L"desktop", pending.locked ? L"1" : L"0", ini);
+    ok &= WritePrivateProfileStringW(L"Compact", L"desktop", pending.locked ? L"1" : L"0", temp);
     if (pending.locked) ok &= WRITE(L"monitor", monitor);
     WCHAR number[12];
     wsprintfW(number, L"%u", (unsigned)pending.mode);
-    ok &= WritePrivateProfileStringW(L"Compact", L"mode", number, ini);
+    ok &= WritePrivateProfileStringW(L"Compact", L"mode", number, temp);
     ok &= WRITE(L"settings1", settings);
 #undef WRITE
-    return ok;
+    return publishProfile(temp, ok);
 }
 static void finishSave(int wait) {
     if (!writer || WaitForSingleObject(writer, wait ? INFINITE : 0) != WAIT_OBJECT_0) return;
