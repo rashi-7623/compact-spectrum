@@ -352,7 +352,9 @@ static const char *panelHint(void) {
     if (r.kind == STREAM) return "Show two wide waveforms with a slim stereo meter between them.";
     if (r.kind == PAINT) return "Choose a ramp, reverse it or edit three colors for this meter.";
     if (r.value == &work.sensitivity)
-        return "100% uses dB. Raise it to focus on recent levels and accent beats.";
+        return "100% is calibrated dB. Higher values change bar travel, not timing.";
+    if (r.value == &style.rmsTime)
+        return "Shorter windows react faster. Right-click the meter for Fast response.";
     if (r.value == &work.traceMs) return "Limited by the last 8192 samples at the current sample rate.";
     if (r.value == &work.traceChannel) return "Both keeps stereo peaks. Mix averages left and right.";
     if (r.value == &work.traceGain) return "Raise gain to make the trace taller without changing volume.";
@@ -368,10 +370,10 @@ static const char *panelHint(void) {
     if (r.value == &dynamics.averageMs) return "Average recent peaks. Longer windows ignore brief jumps.";
     if (r.value == &dynamics.waveInk)
         return "Peak Hz follows the strongest frequency. Tone reacts to treble too.";
-    if (r.value == &dynamics.peakMs) return "Short windows let peak markers fall sooner after a hit.";
+    if (r.value == &dynamics.peakMs) return "Short windows let peak markers release sooner after a hit.";
     if (r.value == &dynamics.reactiveBars) return "Color the entire bar by its channel level as it changes.";
-    if (r.value == &dynamics.riseMs) return "Shorter rise times make bars and peaks react faster.";
-    if (r.value == &dynamics.decayDb) return "Higher values make bars and peaks fall faster.";
+    if (r.value == &dynamics.riseMs) return "Shorter rise means faster movement. 0 ms is immediate.";
+    if (r.value == &dynamics.decayDb) return "Higher dB/s falls faster. For more travel, adjust Sensitivity.";
     if (r.kind == MONITOR) return "Move the visualizer to another display.";
     if (r.kind == ANCHOR) {
         POINT cursor;
@@ -604,13 +606,7 @@ static void meterMenu(int id, HWND owner) {
         p->reverse = 0;
         dynamics.waveInk = cmd == 3 ? BY_BRIGHTNESS : BY_FREQUENCY;
     }
-    if (cmd == 5) {
-        style.rmsTime = 25;
-        dynamics.peakMs = 5;
-        dynamics.riseMs = 0;
-        dynamics.decayDb = 220;
-        work.sensitivity = 400;
-    }
+    if (cmd == 5) fastLevelResponse();
     if (cmd == 6) equalize();
     if (cmd == 7) flipMeter(id);
     if (id == SPECTROGRAM && (cmd == 2 || cmd >= 10)) style.heatMap = 1;

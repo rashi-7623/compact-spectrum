@@ -410,6 +410,100 @@ static void quietFloorReference(void) {
     activePaint = MODE_COUNT;
     assert(!mismatches && monotonic && !invalid && before == 2 && after == before && linear == 27);
 }
+static void levelResponseAndReadout(void) {
+    Display savedDisplay = display;
+    Visual savedStyle = style;
+    Dynamics savedDynamics = dynamics;
+    Settings savedOpt = opt;
+    Workspace savedWork = work;
+    Plot savedPlot = plot;
+    double savedFocus = levelFocus, savedLive = liveDb;
+    int savedReset = resetGraph;
+    static uint32_t pixels[180 * 160];
+    display = FIXED_DISPLAY;
+    opt = defaults;
+    opt.grid = 0;
+    opt.labels = 1;
+    style = automatic;
+    dynamics = DEFAULT_DYNAMICS;
+    work = INITIAL_WORKSPACE;
+    for (int i = 0; i < 3; i++) {
+        work.sensitivity = (int[]){100, 320, 600}[i];
+        int sensitivity = work.sensitivity;
+        style.rmsTime = 300;
+        dynamics.peakMs = 100;
+        dynamics.riseMs = 250;
+        dynamics.decayDb = 20;
+        fastLevelResponse();
+        assert(work.sensitivity == sensitivity && style.rmsTime == 25 &&
+               dynamics.peakMs == 5 && dynamics.riseMs == 0 && dynamics.decayDb == 220);
+    }
+    style = automatic;
+    dynamics = DEFAULT_DYNAMICS;
+    work.sensitivity = 100;
+    work.paint[LEVELS] = (Paint){SIGNAL};
+    style.rmsStyle = 1;
+    style.rmsPeaks = 1;
+    activePaint = LEVELS;
+    levelFocus = liveDb = 0;
+    const double peak[2] = {.5, .25}, rms[2] = {.25, .125};
+    for (int i = 0; i < 4; i++) {
+        int w = (int[]){40, 180, 40, 180}[i], h = (int[]){22, 100, 160, 160}[i];
+        plot = (Plot){.data = pixels, .stride = 180, .right = w, .bottom = h};
+        memset(pixels, 0, sizeof pixels);
+        resetGraph = 1;
+        frameTime += 16;
+        drawLevels(0, 0, w, h, rgb8(29,29,29), peak, rms);
+        if (i < 2) assert(plot.captions == 0);
+        else if (i == 2) {
+            assert(plot.captions == 2 && !strcmp(plot.labels[0].text, "L") &&
+                   !strcmp(plot.labels[1].text, "R"));
+        } else {
+            assert(plot.captions == 2 && !strcmp(plot.labels[0].text, "L -12 dBFS") &&
+                   !strcmp(plot.labels[1].text, "R -18 dBFS"));
+            // The numeric values are measured RMS, never visual gain or
+            // sensitivity. Keep them stable at the same actual signal.
+            work.sensitivity = 320;
+            display.live = 1;
+            liveDb = 6;
+            plot.captions = 0;
+            resetGraph = 1;
+            frameTime += 16;
+            drawLevels(0, 0, w, h, rgb8(29,29,29), peak, rms);
+            assert(!strcmp(plot.labels[0].text, "L -12 dBFS") &&
+                   !strcmp(plot.labels[1].text, "R -18 dBFS"));
+        }
+    }
+    // At compact height all of the available space is still the bar.
+    display = FIXED_DISPLAY;
+    liveDb = 0;
+    work.sensitivity = 100;
+    plot = (Plot){.data = pixels, .stride = 180, .right = 80, .bottom = 100};
+    int marks[2] = {-1, -1};
+    memset(pixels, 0, sizeof pixels);
+    resetGraph = 1;
+    frameTime += 16;
+    drawLevels(0, 0, 80, 100, rgb8(29,29,29), peak, rms);
+    for (int c = 0; c < 2; c++)
+        for (int y = 0; y < 100; y++)
+            if (pixels[y * 180 + (c ? 60 : 20)] == pixelValue(WHITE)) {
+                marks[c] = y;
+                break;
+            }
+    assert(marks[0] >= 0 && marks[1] > marks[0] && plot.captions == 0);
+    printf("Levels: Fast response preserves 100/320/600%% sensitivity; narrow labels hidden; wide calibrated L/R -12/-18 dBFS; peak marker y=%d/%d\n",
+           marks[0], marks[1]);
+    display = savedDisplay;
+    style = savedStyle;
+    dynamics = savedDynamics;
+    opt = savedOpt;
+    work = savedWork;
+    plot = savedPlot;
+    levelFocus = savedFocus;
+    liveDb = savedLive;
+    resetGraph = savedReset;
+    activePaint = MODE_COUNT;
+}
 static void dynamicsTest(void) {
     assert(validDynamics(dynamics));
     Dynamics bad = dynamics;
@@ -560,6 +654,7 @@ int main(void) {
     joinedWaveform();
     fixedReferences();
     quietFloorReference();
+    levelResponseAndReadout();
     uint32_t pink = rgb8(236, 0, 165), lime = rgb8(100, 255, 104);
     for (int i = 0; i <= 100; i++) {
         double h, s, v;

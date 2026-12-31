@@ -78,6 +78,32 @@ static void help(void) {
     hoveredRow = -1;
 }
 
+static void levelSettings(void) {
+    tab = TUNE;
+    tune = LEVELS;
+    measureSheet();
+    const char *first = rowCount() ? rowAt(0).title : "";
+    printf("RMS & Peak first detail control: %s\n", first);
+    expect("Levels: Sensitivity is the first detail control",
+           rowCount() && rowAt(0).value == &work.sensitivity);
+    hoveredRow = 0;
+    focused = -1;
+    const char *hint = panelHint();
+    expect("Levels: Sensitivity explains calibration and travel vs timing",
+           strstr(hint, "calibrated") && strstr(hint, "travel") && strstr(hint, "not timing"));
+    int timing = 0;
+    for (int i = 1; i < rowCount(); i++) {
+        Row row = rowAt(i);
+        hoveredRow = i;
+        hint = panelHint();
+        if (row.value == &style.rmsTime) timing += strstr(hint, "Fast response") != NULL;
+        if (row.value == &dynamics.peakMs) timing += strstr(hint, "release") != NULL;
+        if (row.value == &dynamics.riseMs) timing += strstr(hint, "immediate") != NULL;
+        if (row.value == &dynamics.decayDb) timing += strstr(hint, "Sensitivity") != NULL;
+    }
+    expect("Levels: timing controls explain windows, rise, decay and quick response", timing == 4);
+    hoveredRow = -1;
+}
 static void compactLayout(int width, double factor) {
     dpi = factor;
     opt.zoom = 100;
@@ -432,6 +458,7 @@ int main(void) {
     fixedWave();
     colors();
     help();
+    levelSettings();
     for (int step = 2; step <= 4; step++) {
         compactLayout(800, step * .5);
         compactLayout(265, step * .5);

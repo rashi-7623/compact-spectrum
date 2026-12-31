@@ -83,6 +83,14 @@ static void updateLiveLevel(double peak) {
     livePeak = peak;
     liveDb = meterLift(&zoom, peak);
 }
+// An explicit quick action changes timing, not display sensitivity. A
+// listener can compare the same dB scale and see the response difference.
+static void fastLevelResponse(void) {
+    style.rmsTime = 25;
+    dynamics.peakMs = 5;
+    dynamics.riseMs = 0;
+    dynamics.decayDb = 220;
+}
 static double followDb(double was, double target, double dt) {
     if (target <= was) return fmax(target, was - dynamics.decayDb * dt * .001);
     double mix = dynamics.riseMs ? -expm1(-dt / dynamics.riseMs) : 1.;

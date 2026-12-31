@@ -228,6 +228,7 @@ static void drawLevels(int l, int t, int w, int h, uint32_t grid, const double *
     // One narrow pair of meters. Heights are measured in dB relative to full scale.
     int step = style.rmsStyle ? 1 : max(3, px(4));
     int labels = opt.labels && h >= px(148) && w >= px(28);
+    int values = labels && w >= px(160);
     int height = max(1, h - (labels ? px(16) : 0));
     int bar = max(1, w / 2 - max(2, w / 12));
     for (int c = 0; c < 2; c++) {
@@ -252,7 +253,16 @@ static void drawLevels(int l, int t, int w, int h, uint32_t grid, const double *
             int marker = round((height - 2) * (1 - levelPosition(peakDb)));
             plotBox(x - bar / 2 - 1, t + marker, bar + 2, 2, WHITE);
         }
-        if (labels) caption(x, bottom + px(2), 1, DIM, c ? "R" : "L", CENTER_TEXT);
+        if (labels) {
+            // Keep the measured RMS value independent of visual sensitivity
+            // and Live gain. A slim pair keeps only the channel initials.
+            char text[32];
+            if (values)
+                snprintf(text, sizeof text, "%c %.0f dBFS", c ? 'R' : 'L', rmsDb[c]);
+            else
+                snprintf(text, sizeof text, "%c", c ? 'R' : 'L');
+            caption(x, bottom + px(2), 1, DIM, text, CENTER_TEXT);
+        }
     }
 }
 // The same signed transfer applies to either channel. Keep the nominal
