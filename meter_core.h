@@ -11,7 +11,7 @@
 static int animationMode = 1;
 static int locked, expanded, paused, resetGraph, rate, traceFrames, hold = 1;
 static double *trace, frameTime;
-static uint64_t traceEnd;
+static uint64_t traceEnd; // End of the displayed sample timeline, not an independently advancing capture clock.
 static double scale = 1;
 static int px(int v) { return (int)round(v * scale); }
 static AudioHistory audioHistory;

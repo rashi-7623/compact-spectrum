@@ -39,7 +39,7 @@ static void connectOutput(size_t length) {
     TRY(IAudioClient_GetService(client, &captureID, (void **)&capture));
     TRY(IAudioClient_Start(client));
     rate = fmt->nSamplesPerSec;
-    traceEnd = 0;
+    captureEnd = 0;
     endpoint = id;
     id = NULL;
     ok = 1;
@@ -77,7 +77,7 @@ static void pollAudio(size_t length) {
             disconnect();
             break;
         }
-        traceEnd += frames;
+        captureEnd += frames;
         received = 1;
         lastPacket = now;
         for (UINT32 i = 0; i < frames; i++) {
@@ -117,4 +117,17 @@ static void pollAudio(size_t length) {
     else if (now - lastPacket > 90)
         historySilence(&audioHistory, now);
     silent = quietSamples >= length;
+}
+static void copyRing(double *target, size_t length) {
+    memcpy(target, ring + cursor, (length - cursor) * sizeof(double));
+    memcpy(target + length - cursor, ring, cursor * sizeof(double));
+}
+// Snapshot the sample buffer and its end position together. Both the normal
+// and modal readers use this, so a frozen trace retains its sampling phase.
+static void snapshotTrace(const double *ordered, size_t length) {
+    if (ordered)
+        memcpy(trace, ordered, length * sizeof(double));
+    else
+        copyRing(trace, length);
+    traceEnd = captureEnd;
 }

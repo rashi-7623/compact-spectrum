@@ -174,6 +174,127 @@ static void compactLayout(int width, double factor) {
     DestroyWindow(window);
 }
 
+// Local fake WASAPI packets exercise the real capture and normal render-read
+// path, without connecting to the system's audio endpoint.
+static float fixturePacket[16384];
+static UINT32 fixtureFrames;
+static HRESULT STDMETHODCALLTYPE fixtureGet(IAudioCaptureClient *self, BYTE **data, UINT32 *frames, DWORD *flags,
+                                             UINT64 *devicePosition, UINT64 *qpcPosition) {
+    (void)self; (void)devicePosition; (void)qpcPosition;
+    if (!fixtureFrames) return AUDCLNT_S_BUFFER_EMPTY;
+    *data = (BYTE *)fixturePacket;
+    *frames = fixtureFrames;
+    *flags = 0;
+    fixtureFrames = 0;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE fixtureRelease(IAudioCaptureClient *self, UINT32 frames) {
+    (void)self; (void)frames;
+    return S_OK;
+}
+static IAudioCaptureClientVtbl fixtureMethods = {.GetBuffer = fixtureGet, .ReleaseBuffer = fixtureRelease};
+static IAudioCaptureClient fixtureCapture = {&fixtureMethods};
+static void fixtureFeed(int first, int count) {
+    fixtureFrames = count;
+    for (int i = 0; i < count; i++) {
+        fixturePacket[2 * i] = .05 * sin(6.283185307 * (first + i) * 440 / 44100);
+        fixturePacket[2 * i + 1] = .06 * sin(6.283185307 * (first + i) * 703 / 44100);
+    }
+}
+static void frozenStereo(void) {
+    static double raw[16384], snapshot[16384], fft[16384], saved[16384];
+    static uint32_t pixels[400 * 100], reference[4][400 * 100];
+    window = CreateWindowW(L"STATIC", L"", WS_POPUP, 0, 0, 400, 100, NULL, NULL, NULL, NULL);
+    expect("Stereo: hidden test client", window != NULL);
+    if (!window) return;
+    locked = expanded = paused = 0;
+    opt = defaults;
+    opt.grid = opt.labels = opt.meters = 0;
+    activePaint = mode = STEREO;
+    options = standard;
+    style = automatic;
+    work = INITIAL_WORKSPACE;
+    display = FIXED_DISPLAY;
+    trace = snapshot;
+    ring = raw;
+    cursor = 0;
+    traceEnd = captureEnd = 0;
+    traceFrames = 8192;
+    rate = displayRate = 44100;
+    checkAt = UINT64_MAX;
+    channels = 2;
+    fp = 1;
+    capture = &fixtureCapture;
+    historyReset(&audioHistory, rate);
+    fixtureFeed(0, traceFrames);
+    meter_read(fft, 16384);
+    expect("Stereo: initial snapshot matches received timeline", captureEnd == 8192 && traceEnd == captureEnd);
+    memcpy(saved, trace, sizeof saved);
+    plot = (Plot){.data = pixels, .stride = 400, .right = 400, .bottom = 100};
+    const double peaks[] = {.05, .06};
+    paused = 1;
+    for (int view = 0; view < 4; view++) {
+        style.stereoView = view;
+        memset(pixels, 0, sizeof pixels);
+        drawStereo(0, 0, 400, 100, 0, peaks, 0);
+        memcpy(reference[view], pixels, sizeof pixels);
+    }
+    for (int pass = 1; pass <= 2; pass++) {
+        fixtureFeed(8192 + 441 * (pass - 1), 441);
+        meter_read(fft, 16384);
+        frameTime += 10;
+        expect("Stereo: capture progresses while snapshot stays frozen",
+               captureEnd == 8192 + 441 * pass && traceEnd == 8192 && !memcmp(saved, trace, sizeof saved));
+        int differing = 0;
+        for (int view = 0; view < 4; view++) {
+            style.stereoView = view;
+            memset(pixels, 0, sizeof pixels);
+            drawStereo(0, 0, 400, 100, 0, peaks, 0);
+            for (int i = 0; i < 400 * 100; i++) differing += pixels[i] != reference[view][i];
+        }
+        printf("Frozen stereo: %d captured frames later, four projections differ by %d pixels\n",
+               441 * pass, differing);
+        expect("Stereo: frozen pixels exactly stable in all four projections", differing == 0);
+    }
+    // When the endpoint changes during Freeze, its counter can restart. It
+    // must not change the displayed snapshot's phase, even after a new packet.
+    captureEnd = 0;
+    fixtureFeed(1, 441);
+    meter_read(fft, 16384);
+    memset(pixels, 0, sizeof pixels);
+    drawStereo(0, 0, 400, 100, 0, peaks, 0);
+    expect("Stereo: capture clock reset cannot change frozen pixels",
+           captureEnd == 441 && traceEnd == 8192 && !memcmp(reference[3], pixels, sizeof pixels));
+    // Resume with both FFT and the trace requested. FFT and trace snapshots
+    // share identical ordered interleaved samples across a wrapped ring.
+    paused = 0;
+    mode = SPECTRUM;
+    options = (Options){.extra = {STEREO + 1}};
+    fixtureFeed(442, 441);
+    int fresh = meter_read(fft, 16384);
+    expect("Stereo: resume publishes new samples and clock together",
+           fresh == 44100 && captureEnd == 882 && traceEnd == captureEnd &&
+           memcmp(saved, trace, sizeof saved) != 0 && !memcmp(trace, fft, sizeof fft));
+    expect("Stereo: latest wrapped ring sample and channel order preserved",
+           trace[16382] == (double)fixturePacket[880] && trace[16383] == (double)fixturePacket[881]);
+    // A view-only trace snapshot is the path shared with modal timer draws.
+    fixtureFeed(883, 441);
+    pollAudio(16384);
+    snapshotTrace(NULL, 16384);
+    expect("Stereo: common ring snapshot publishes its current clock", captureEnd == 1323 &&
+           traceEnd == captureEnd && trace[16382] == (double)fixturePacket[880] &&
+           trace[16383] == (double)fixturePacket[881]);
+    capture = NULL;
+    ring = trace = NULL;
+    traceFrames = rate = displayRate = 0;
+    checkAt = lastPacket = 0;
+    opt = defaults;
+    style = automatic;
+    options = standard;
+    plot = (Plot){0};
+    DestroyWindow(window);
+    window = NULL;
+}
 // Dense canvases must display signal, not just the toolbar or separators.
 // Prime the heat history before freezing: a freshly frozen spectrogram has
 // no signal by design and would otherwise give a false blank-pane failure.
@@ -459,6 +580,7 @@ int main(void) {
     colors();
     help();
     levelSettings();
+    frozenStereo();
     for (int step = 2; step <= 4; step++) {
         compactLayout(800, step * .5);
         compactLayout(265, step * .5);

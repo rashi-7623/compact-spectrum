@@ -21,6 +21,7 @@ static LPWSTR endpoint;
 static int channels, bits, fp;
 static double *ring;
 static size_t cursor;
+static ULONGLONG captureEnd; // The live ring clock; advances even while the displayed trace is frozen.
 static ULONGLONG checkAt, lastPacket;
 static HWND window;
 static RECT monitorRect;
@@ -747,12 +748,8 @@ int meter_read(double *audio, size_t n) {
     // Only FFT and instantaneous views need a contiguous sample buffer.
     int fft = showing(SPECTRUM) || showing(SPECTROGRAM) || showing(WAVEFORM);
     int waveform = showing(STEREO) || showing(SCOPE) || showing(LONG_TRACE);
-    if (fft || waveform) {
-        double *target = fft ? audio : trace;
-        memcpy(target, ring + cursor, (n - cursor) * sizeof(double));
-        memcpy(target + n - cursor, ring, cursor * sizeof(double));
-        if (fft && waveform) memcpy(trace, audio, n * sizeof(double));
-    }
+    if (fft) copyRing(audio, n);
+    if (waveform) snapshotTrace(fft ? audio : NULL, n);
     if (!fft) repaint = 1;
     return fft ? rate : 0;
 }
@@ -1029,8 +1026,7 @@ static void pumpModalAudio(void) {
         for (int i = 0; i < N; i++)
             hann[i] = .5 - .5 * cos(6.283185307179586 * i / N);
     pollAudio(2 * N);
-    memcpy(trace, ring + cursor, (2 * N - cursor) * sizeof(double));
-    memcpy(trace + 2 * N - cursor, ring, cursor * sizeof(double));
+    snapshotTrace(NULL, 2 * N);
     meter_analyze(hann, N, trace, 2 * N, re, N, im, N, db, N / 2);
     meter_draw(db, N / 2, rate);
     modalFrame = 0;
