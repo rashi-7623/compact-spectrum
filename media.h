@@ -42,6 +42,7 @@ typedef struct {
     struct VideoWorker *worker;
     BYTE *pixels;
     LONG stride;
+    RECT aperture; // Display rectangle inside the (possibly padded) decoded buffer.
     ULONGLONG next;
     LONGLONG timestamp;
     HDC cache;
@@ -85,6 +86,24 @@ static void disposeMedia(Media *m) {
     free(m->pixels);
     *m = (Media){0};
 }
+// The decoder may pad RGB32 rows or height. Keep its full buffer and stride,
+// but display the valid integer aperture rather than undecoded padding.
+static RECT videoAperture(IMFMediaType *type, UINT width, UINT height) {
+    UINT32 panScan = 0;
+    IMFMediaType_GetUINT32(type, &MF_MT_PAN_SCAN_ENABLED, &panScan);
+    const GUID *keys[] = {&MF_MT_PAN_SCAN_APERTURE, &MF_MT_MINIMUM_DISPLAY_APERTURE, &MF_MT_GEOMETRIC_APERTURE};
+    for (int i = panScan ? 0 : 1; i < 3; i++) {
+        MFVideoArea a;
+        UINT32 bytes = 0;
+        if (FAILED(IMFMediaType_GetBlob(type, keys[i], (UINT8 *)&a, sizeof a, &bytes)) || bytes != sizeof a ||
+            a.OffsetX.fract || a.OffsetY.fract || a.OffsetX.value < 0 || a.OffsetY.value < 0 ||
+            a.Area.cx <= 0 || a.Area.cy <= 0 || (UINT)a.OffsetX.value >= width || (UINT)a.OffsetY.value >= height ||
+            (UINT)a.Area.cx > width - a.OffsetX.value || (UINT)a.Area.cy > height - a.OffsetY.value)
+            continue;
+        return (RECT){a.OffsetX.value, a.OffsetY.value, a.OffsetX.value + a.Area.cx, a.OffsetY.value + a.Area.cy};
+    }
+    return (RECT){0, 0, width, height};
+}
 // Some decoders report an updated media type on the first sample. Only
 // accept updates that still fit both buffers and the RGB32 drawing path.
 static int videoFormatFits(Media *m) {
@@ -115,8 +134,11 @@ static int videoFormatFits(Media *m) {
             }
         }
     }
-    if (ok && FAILED(IMFMediaType_GetUINT32(type, &MF_MT_DEFAULT_STRIDE, (UINT32 *)&m->stride)))
-        m->stride = -(LONG)m->w * 4;
+    if (ok) {
+        if (FAILED(IMFMediaType_GetUINT32(type, &MF_MT_DEFAULT_STRIDE, (UINT32 *)&m->stride)))
+            m->stride = -(LONG)m->w * 4;
+        m->aperture = videoAperture(type, m->w, m->h);
+    }
     IMFMediaType_Release(type);
     return ok;
 }
@@ -222,6 +244,7 @@ static int startVideoWorker(Media *m) {
                        .w = m->w,
                        .h = m->h,
                        .stride = m->stride,
+                       .aperture = m->aperture,
                        .timestamp = m->timestamp,
                        .next = m->next};
     v->frame.pixels = malloc(m->w * m->h * 4);
@@ -260,6 +283,7 @@ static int loadVideo(Media *m, const WCHAR *path) {
     if (!m->w || !m->h || m->w > 8192 || m->h > 8192) goto done;
     if (FAILED(IMFMediaType_GetUINT32(actual, &MF_MT_DEFAULT_STRIDE, (UINT32 *)&m->stride)))
         m->stride = -(LONG)m->w * 4;
+    m->aperture = videoAperture(actual, m->w, m->h);
     m->pixels = malloc(m->w * m->h * 4);
     if (m->pixels) ok = readVideo(m) && startVideoWorker(m);
 done:
@@ -389,6 +413,7 @@ static void advanceMedia(void) {
         media.pixels = v->frame.pixels;
         v->frame.pixels = old;
         media.next = v->frame.next;
+        media.aperture = v->frame.aperture;
         SetEvent(v->request);
     } else if (media.count > 1) {
         media.index = (media.index + 1) % media.count;
@@ -416,8 +441,11 @@ static void paintMedia(HDC dest, int x, int y, int w, int h) {
         m->cw = w;
         m->ch = h;
         m->light = opt.light;
-        double z = fmax(w / (double)m->w, h / (double)m->h);
-        int a = round(z * m->w), b = round(z * m->h);
+        RECT crop = m->reader ? m->aperture : (RECT){0, 0, m->w, m->h};
+        if (IsRectEmpty(&crop)) crop = (RECT){0, 0, m->w, m->h};
+        int sourceW = crop.right - crop.left, sourceH = crop.bottom - crop.top;
+        double z = fmax(w / (double)sourceW, h / (double)sourceH);
+        int a = round(z * sourceW), b = round(z * sourceH);
         PatBlt(m->cache, 0, 0, w, h, opt.light ? WHITENESS : BLACKNESS);
         if (m->image) {
             void *g = NULL;
@@ -432,8 +460,12 @@ static void paintMedia(HDC dest, int x, int y, int w, int h) {
         } else {
             BITMAPINFO bi = {0};
             bi.bmiHeader =
-                (BITMAPINFOHEADER){sizeof(BITMAPINFOHEADER), m->w, -(LONG)m->h, 1, 32, BI_RGB};
-            StretchDIBits(m->cache, (w - a) / 2, (h - b) / 2, a, b, 0, 0, m->w, m->h, m->pixels, &bi,
+                (BITMAPINFOHEADER){sizeof(BITMAPINFOHEADER), m->w, -sourceH, 1, 32, BI_RGB};
+            // Rows were copied into a tight, top-down buffer. Offset its first
+            // row directly to avoid GDI's bottom-origin source Y convention.
+            const BYTE *rows = m->pixels + (size_t)crop.top * m->w * 4;
+            StretchDIBits(m->cache, (w - a) / 2, (h - b) / 2, a, b, crop.left, 0, sourceW, sourceH,
+                          rows, &bi,
                           DIB_RGB_COLORS, SRCCOPY);
         }
     }

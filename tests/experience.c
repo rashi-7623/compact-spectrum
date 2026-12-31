@@ -1080,6 +1080,55 @@ static void snapScaleGeometry(void) {
     }
     panel=window=NULL;opt=defaults;dock=(Dock){.depth=180};dpi=1;fonts();
 }
+// No media files or output audio. Verify display metadata and the actual
+// top-down paint path on a tiny asymmetric RGB32 fixture.
+static void videoApertureChecks(void) {
+    HRESULT ci=CoInitializeEx(NULL,COINIT_MULTITHREADED);
+    if(FAILED(ci)) {expect("Media: initialize isolated metadata test",0);return;}
+    if(FAILED(MFStartup(MF_VERSION,MFSTARTUP_LITE))) {
+        expect("Media: initialize isolated metadata test",0);CoUninitialize();return;
+    }
+    IMFMediaType *t=NULL;
+    if(FAILED(MFCreateMediaType(&t))) {
+        expect("Media: create a synthetic media type",0);MFShutdown();CoUninitialize();return;
+    }
+    RECT whole={0,0,640,368},active={0,0,640,360},r;
+    r=videoAperture(t,640,368);expect("Media: no aperture retains full RGB32 buffer",EqualRect(&r,&whole));
+    MFVideoArea a={.Area={640,360}};
+    IMFMediaType_SetBlob(t,&MF_MT_GEOMETRIC_APERTURE,(UINT8*)&a,sizeof a);
+    r=videoAperture(t,640,368);expect("Media: geometric aperture excludes padded rows",EqualRect(&r,&active));
+    a.Area.cx=641;IMFMediaType_SetBlob(t,&MF_MT_MINIMUM_DISPLAY_APERTURE,(UINT8*)&a,sizeof a);
+    r=videoAperture(t,640,368);expect("Media: invalid aperture falls back safely",EqualRect(&r,&active));
+    a.Area.cx=632;a.Area.cy=350;a.OffsetX.value=4;a.OffsetY.value=3;
+    IMFMediaType_SetBlob(t,&MF_MT_MINIMUM_DISPLAY_APERTURE,(UINT8*)&a,sizeof a);
+    RECT offset={4,3,636,353};r=videoAperture(t,640,368);expect("Media: valid nonzero aperture offsets",EqualRect(&r,&offset));
+    a.OffsetX.fract=1;IMFMediaType_SetBlob(t,&MF_MT_MINIMUM_DISPLAY_APERTURE,(UINT8*)&a,sizeof a);
+    r=videoAperture(t,640,368);expect("Media: fractional offsets use integral fallback",EqualRect(&r,&active));
+    IMFMediaType_Release(t);
+    opt=defaults;opt.clear=0;
+    // The renderer only uses the reader pointer to distinguish video from stills.
+    media=(Media){.w=8,.h=8,.reader=(IMFSourceReader*)1,.aperture={2,1,6,5}};
+    media.pixels=calloc(64,4);
+    BITMAPINFO bi={0};bi.bmiHeader=(BITMAPINFOHEADER){sizeof(BITMAPINFOHEADER),4,-4,1,32,BI_RGB};
+    HDC target=CreateCompatibleDC(NULL);uint32_t *bits=NULL;
+    HBITMAP dib=CreateDIBSection(target,&bi,DIB_RGB_COLORS,(void**)&bits,NULL,0);
+    int exact=media.pixels&&target&&dib&&bits;
+    if(exact){
+        for(int y=0;y<8;y++)for(int x=0;x<8;x++)
+            ((uint32_t*)media.pixels)[y*8+x]=(x*30<<16)|(y*30<<8)|200;
+        SelectObject(target,dib);memset(bits,0,16*4);
+        paintMedia(target,0,0,4,4);GdiFlush();
+        for(int y=0;y<4;y++)for(int x=0;x<4;x++){
+            uint32_t got=bits[y*4+x],raw=((uint32_t*)media.pixels)[(y+1)*8+x+2];
+            for(int c=0;c<3;c++)
+                exact &= abs((int)((got>>(8*c))&255)-(int)((((raw>>(8*c))&255)*185+127)/255))<=1;
+        }
+    }
+    expect("Media: actual painter uses correct top-down x/y aperture pixels",exact);
+    if(target)DeleteDC(target);if(dib)DeleteObject(dib);
+    media.reader=NULL;disposeMedia(&media);
+    MFShutdown();CoUninitialize();
+}
 int main(void) {
     SetProcessDPIAware();
     QueryPerformanceFrequency(&frequency);
@@ -1112,6 +1161,7 @@ int main(void) {
         denseHitGeometry(DOWN, 800, 300, 3, q * .5);
     }
     snapScaleGeometry();
+    videoApertureChecks();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }
