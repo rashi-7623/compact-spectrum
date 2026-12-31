@@ -54,6 +54,11 @@ static unsigned sampleStop(int id, double t, const Paint *paint) {
     int j = min(5, (int)(t * 6));
     return pixelValue(mixStops(ramps[id][j], ramps[id][j + 1], t * 6 - j));
 }
+static int rampIndex(double t, int reverse) {
+    int index = (int)(unit(t) * 511 + .5);
+    return reverse ? 511 - index : index;
+}
+// The same quantized position used by the live color cache.
 static uint32_t color(double t) {
     typedef struct {
         int id, light, mid;
@@ -77,8 +82,7 @@ static uint32_t color(double t) {
         for (int i = 0; i < 512; i++)
             v->lut[i] = sampleStop(id, i / 511., p);
     }
-    int index = (int)(unit(t) * 511 + .5);
-    return v->lut[p->reverse ? 511 - index : index];
+    return v->lut[rampIndex(t, p->reverse)];
 }
 static uint32_t spectrumColor(double db) { return color((db + display.colorTrim + 84.) / 60.); }
 static uint32_t levelColor(double magnitude) {

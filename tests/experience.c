@@ -515,9 +515,9 @@ static void settingsContinuity(void) {
         char expectedPalette[48];paletteLabel(id,expectedPalette,sizeof expectedPalette);
         int good=m&&sub&&strstr(first,id==LEVELS?"RMS && Peak":modes[id])&&strstr(main,target.title)&&
                  strstr(colorTitle,expectedPalette)&&strstr(sizeTitle,"sizes");
-        if(sub)good&=!!(GetMenuState(sub,10+work.paint[id].palette,MF_BYCOMMAND)&MF_CHECKED);
+        if(sub)good&=!!(GetMenuState(sub,10+work.paint[id].palette,MF_BYCOMMAND)&MF_CHECKED)==!emberMap(id);
         printf("Menu %d: %s | %s | %s | %s\n",id,first,main,colorTitle,sizeTitle);
-        DestroyMenu(m);
+        destroyMeterMenu(m);
         expect("Settings: each meter menu names target, primary value, palette and layout",good);
         openPage(TUNE,id);focusSetting(target.value,VALUE);
         expect("Settings: each primary menu route focuses the same control",focused>=0&&rowAt(focused).value==target.value);
@@ -597,6 +597,153 @@ static void settingsContinuity(void) {
     window=oldWindow;panel=oldPanel;input=oldInput;
     opt=defaults;work=INITIAL_WORKSPACE;style=automatic;display=FIXED_DISPLAY;dynamics=DEFAULT_DYNAMICS;
     panelScale=1;panelHeight=570;tab=METERS;focused=hoveredRow=-1;scrollY=0;
+}
+static int menuBitmapMatches(HMENU menu, UINT id, Paint selected) {
+    MENUITEMINFOA info={.cbSize=sizeof info,.fMask=MIIM_BITMAP};
+    DIBSECTION dib={0};
+    if(!GetMenuItemInfoA(menu,id,FALSE,&info)||!info.hbmpItem||
+       GetObject(info.hbmpItem,sizeof dib,&dib)!=sizeof dib||!dib.dsBm.bmBits)return 0;
+    int stride=dib.dsBm.bmWidthBytes/4,w=dib.dsBm.bmWidth,h=dib.dsBm.bmHeight;
+    int edge=max(1,(int)round(dpi)),count=w-2*edge;
+    const uint32_t *pixels=dib.dsBm.bmBits;
+    Paint prior=work.paint[WAVEFORM];int previous=activePaint;
+    work.paint[WAVEFORM]=selected;activePaint=WAVEFORM;
+    int same=1;
+    for(int x=0;x<count;x++){
+        uint32_t want=pixelValue(color(x/(double)(count-1)));
+        same&=pixels[(h/2)*stride+x+edge]==(0xff000000|want);
+    }
+    same&=pixels[0]==(0xff000000|pixelValue(rampFrame()));
+    work.paint[WAVEFORM]=prior;activePaint=previous;
+    return same;
+}
+static void paletteSamples(void) {
+    HWND originalPanel=panel;
+    panel=CreateWindowW(L"STATIC",L"",WS_POPUP,0,0,652,610,NULL,NULL,NULL,NULL);
+    expect("Color: hidden preview/picker target",panel!=NULL);
+    if(!panel)return;
+    opt=defaults;style=automatic;work=INITIAL_WORKSPACE;display=FIXED_DISPLAY;
+    panelScale=dpi=1;opt.palette=ICE-1;
+    BITMAPINFO bi={0};bi.bmiHeader=(BITMAPINFOHEADER){sizeof(BITMAPINFOHEADER),140,-40,1,32,BI_RGB};
+    uint32_t *bits=NULL;HBITMAP sample=CreateDIBSection(NULL,&bi,DIB_RGB_COLORS,(void**)&bits,NULL,0);
+    HDC oldDC=dc;dc=CreateCompatibleDC(NULL);SelectObject(dc,sample);SetBkMode(dc,TRANSPARENT);
+    DWORD gdiBefore=GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);
+    for(int light=0;light<2;light++){
+        opt.light=light;
+        for(int reverse=0;reverse<2;reverse++){
+            work.paint[WAVEFORM]=(Paint){FROST,reverse};
+            int colorsOK=1,menusOK=1;
+            for(int paint=0;paint<PAINT_COUNT;paint++){
+                work.paint[WAVEFORM]=(Paint){paint,reverse,{rgb8(250,70,20),rgb8(25,220,180),rgb8(70,40,255)}};
+                activePaint=WAVEFORM;
+                paintRamp(WAVEFORM,10,10,92,14);GdiFlush();
+                int count=90;
+                for(int i=0;i<count;i++)
+                    colorsOK&=bits[17*140+11+i]==pixelValue(color(i/(double)(count-1)));
+                colorsOK&=bits[10*140+10]==pixelValue(rampFrame())&&activePaint==WAVEFORM;
+            }
+            HMENU m=createPaintMenu(WAVEFORM);
+            for(int paint=0;paint<PAINT_COUNT;paint++) if(paint!=CUSTOM)
+                menusOK&=menuBitmapMatches(m,10+paint,(Paint){paint,reverse});
+            menusOK&=menuBitmapMatches(m,3,(Paint){RAINBOW});
+            menusOK&=menuBitmapMatches(m,4,(Paint){FROST});
+            destroyMeterMenu(m);
+            expect("Color: actual settings ramp pixels match renderer and neutral borders",colorsOK);
+            expect("Color: native menu palettes match renderer pixels in both themes/reverse",menusOK);
+        }
+    }
+    DWORD gdiAfter=GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);
+    printf("Palette menu GDI count before/after %lu/%lu\n",(unsigned long)gdiBefore,(unsigned long)gdiAfter);
+    expect("Color: palette menu bitmaps released after native menu disposal",gdiAfter==gdiBefore);
+    opt.light=0;activePaint=WAVEFORM;work.paint[WAVEFORM]=(Paint){FROST,0};
+    expect("Color: Frost specified white through purple endpoints",
+           pixelValue(color(0))==0xffffff&&pixelValue(color(1))==0x5140be);
+    work.paint[WAVEFORM].reverse=1;
+    expect("Color: Frost reversed endpoints",pixelValue(color(0))==0x5140be&&pixelValue(color(1))==0xffffff);
+    // Renderer and current preview use the fixed Ember map when selected;
+    // the native Use shared action deliberately switches to Palette mode.
+    work.paint[SPECTROGRAM]=(Paint){SHARED};style.heatMap=0;activePaint=SPECTROGRAM;
+    char labelText[48];paletteLabel(SPECTROGRAM,labelText,sizeof labelText);
+    expect("Color: spectrogram Ember map preview matches its actual ramp",
+           !strcmp(labelText,"Ember map")&&displayedRamp(SPECTROGRAM,0)==ember(0)&&
+           displayedRamp(SPECTROGRAM,.5)==ember(.5)&&displayedRamp(SPECTROGRAM,1)==ember(1));
+    pickerBegin(SPECTROGRAM,0);
+    int emberDraft=picker.colors[0]==ember(0)&&picker.colors[1]==ember(.5)&&picker.colors[2]==ember(1);
+    pickerClose(0);
+    expect("Color: Ember spectrogram draft begins from displayed ramp and cancel preserves map",
+           emberDraft&&emberMap(SPECTROGRAM));
+    applyMeterMenu(SPECTROGRAM,10+SHARED);
+    expect("Color: choosing shared activates actual palette map",
+           style.heatMap&&displayedRamp(SPECTROGRAM,0)==color(0));
+    // The fixed map ignores the dormant shared palette's stored orientation.
+    // Reverse keeps its existing action, but must identify the actual next map.
+    for(int local=0;local<2;local++)for(int reverse=0;reverse<2;reverse++){
+        int selected=local?FROST:SHARED,paint=local?FROST:ICE;
+        work.paint[SPECTROGRAM]=(Paint){selected,reverse};style.heatMap=0;activePaint=SPECTROGRAM;
+        HMENU menu=createPaintMenu(SPECTROGRAM);
+        char actual[80],expected[80];
+        GetMenuStringA(menu,2,actual,sizeof actual,MF_BYCOMMAND);
+        snprintf(expected,sizeof expected,"%s",local?"Reverse gradient":
+                 reverse?"Switch to shared Ice (forward)":"Switch to shared Ice (reversed)");
+        int checked=!!(GetMenuState(menu,2,MF_BYCOMMAND)&MF_CHECKED);
+        printf("Spectrogram local=%d reverse=%d menu='%s' checked=%d\n",local,reverse,actual,checked);
+        expect("Color: fixed Ember reversal describes next palette/direction; local override retains normal toggle",
+               !strcmp(actual,expected)&&checked==(local&&reverse));
+        destroyMeterMenu(menu);
+        int exact=applyMeterMenu(SPECTROGRAM,2)&&style.heatMap&&
+            work.paint[SPECTROGRAM].palette==selected&&work.paint[SPECTROGRAM].reverse==!reverse;
+        for(int i=0;i<512;i++){
+            double t=i/511.;
+            COLORREF wanted=sampleStop(paint,rampIndex(t,!reverse)/511.,&work.paint[SPECTROGRAM]);
+            exact&=displayedRamp(SPECTROGRAM,t)==wanted&&color(t)==wanted;
+        }
+        expect("Color: reverse switches/keeps the exact selected palette and toggles only its direction",exact);
+        menu=createPaintMenu(SPECTROGRAM);
+        GetMenuStringA(menu,2,actual,sizeof actual,MF_BYCOMMAND);
+        expect("Color: actual palette mode keeps normal Reverse gradient label and orientation check",
+               !strcmp(actual,"Reverse gradient")&&
+               !!(GetMenuState(menu,2,MF_BYCOMMAND)&MF_CHECKED)==!reverse);
+        destroyMeterMenu(menu);
+    }
+    opt.palette=CUSTOM-1;style.heatMap=0;work.paint[SPECTROGRAM]=(Paint){SHARED,1};
+    HMENU customNext=createPaintMenu(SPECTROGRAM);char next[80];
+    GetMenuStringA(customNext,2,next,sizeof next,MF_BYCOMMAND);
+    expect("Color: fixed Ember switch uses resolved custom shared palette name",
+           !strcmp(next,"Switch to shared Custom (forward)")&&
+           !(GetMenuState(customNext,2,MF_BYCOMMAND)&MF_CHECKED));
+    destroyMeterMenu(customNext);opt.palette=ICE-1;
+    // The picker must preview the exact three-stop draft that Apply will keep,
+    // including auto midpoint and reversed direction. Cancel never applies it.
+    for(int reverse=0;reverse<2;reverse++)for(int mid=0;mid<2;mid++){
+        work.paint[WAVEFORM]=(Paint){FROST,reverse};activePaint=WAVEFORM;
+        Paint prior=work.paint[WAVEFORM];
+        pickerBegin(WAVEFORM,0);picker.colors[0]=rgb8(250,20,60);picker.colors[2]=rgb8(20,200,250);
+        picker.colors[1]=rgb8(15,230,140);picker.useMid=mid;
+        COLORREF draft[5];
+        for(int i=0;i<5;i++)draft[i]=pickerRampColor(i*.25);
+        pickerClose(0);
+        expect("Color: picker cancel leaves local palette and orientation unchanged",
+               !memcmp(&prior,&work.paint[WAVEFORM],sizeof prior));
+        pickerBegin(WAVEFORM,0);picker.colors[0]=rgb8(250,20,60);picker.colors[2]=rgb8(20,200,250);
+        picker.colors[1]=rgb8(15,230,140);picker.useMid=mid;
+        pickerClose(1);
+        int exact=work.paint[WAVEFORM].palette==CUSTOM&&work.paint[WAVEFORM].reverse==reverse;
+        for(int i=0;i<5;i++)exact&=draft[i]==color(i*.25);
+        expect("Color: local picker draft matches applied ramp with explicit/automatic midpoint",exact);
+    }
+    work.paint[WAVEFORM]=(Paint){FROST,1};Paint exclusive=work.paint[WAVEFORM];
+    activePaint=MODE_COUNT;pickerBegin(MODE_COUNT,0);
+    picker.colors[0]=rgb8(100,30,20);picker.colors[1]=rgb8(30,220,90);picker.colors[2]=rgb8(170,40,255);
+    picker.useMid=0;COLORREF global[5];for(int i=0;i<5;i++)global[i]=pickerRampColor(i*.25);
+    pickerClose(1);int exact=opt.palette==CUSTOM-1;
+    for(int i=0;i<5;i++)exact&=global[i]==color(i*.25);
+    expect("Color: shared custom preview matches applied ramp and preserves local override",
+           exact&&!memcmp(&exclusive,&work.paint[WAVEFORM],sizeof exclusive));
+    applyMeterMenu(WAVEFORM,10+SHARED);activePaint=WAVEFORM;
+    expect("Color: restore shared retains reverse and matches shared ramp",
+           !work.paint[WAVEFORM].palette&&work.paint[WAVEFORM].reverse&&color(0)==global[4]&&color(1)==global[0]);
+    DeleteDC(dc);DeleteObject(sample);dc=oldDC;DestroyWindow(panel);panel=originalPanel;
+    opt=defaults;style=automatic;work=INITIAL_WORKSPACE;display=FIXED_DISPLAY;activePaint=MODE_COUNT;
 }
 // Dense canvases must display signal, not just the toolbar or separators.
 // Prime the heat history before freezing: a freshly frozen spectrogram has
@@ -886,6 +1033,7 @@ int main(void) {
     frozenStereo();
     longHistory();
     settingsContinuity();
+    paletteSamples();
     for (int step = 2; step <= 4; step++) {
         compactLayout(800, step * .5);
         compactLayout(265, step * .5);

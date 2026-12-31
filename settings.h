@@ -214,6 +214,36 @@ static double effectiveLongMs(int *hz) {
     int capacity = longTrace ? LONG_TRACE_CAPACITY : traceFrames;
     return traceSpan(capacity, *hz, work.traceMs) * 1000. / *hz;
 }
+static int emberMap(int meter) {
+    return meter == SPECTROGRAM && !style.heatMap && work.paint[SPECTROGRAM].palette == SHARED;
+}
+static void paletteLabel(int id, char *text, size_t n) {
+    int paint = work.paint[id].palette;
+    const char *reverse = work.paint[id].reverse ? " / Rev" : "";
+    if (emberMap(id))
+        snprintf(text, n, "Ember map");
+    else if (paint == SHARED)
+        snprintf(text, n, "Shared (%s)%s", paintNames[opt.palette + 1], reverse);
+    else
+        snprintf(text, n, "%s%s", paintNames[paint], reverse);
+}
+// UI samples show the actual selected ramp, without tinting the signal colors.
+static COLORREF displayedRamp(int meter, double t) {
+    if (emberMap(meter)) return ember(t);
+    int previous = activePaint;
+    activePaint = meter;
+    COLORREF c = color(t);
+    activePaint = previous;
+    return c;
+}
+static void paintRamp(int meter, int x, int y, int w, int h) {
+    int edge = max(1, pt(1)), left = pt(x), top = pt(y);
+    int width = pt(w), height = pt(h), inside = width - 2 * edge;
+    box(left, top, width, height, rampFrame());
+    if (inside < 2 || height <= 2 * edge) return;
+    for (int i = 0; i < inside; i++)
+        box(left + edge + i, top + edge, 1, height - 2 * edge, displayedRamp(meter, i / (double)(inside - 1)));
+}
 static void paintRow(Row row, int y, int idx) {
     if (!rowEnabled(row)) {
         centeredText(pt(20), pt(y + 15), textFont, DIM, row.title, 0);
@@ -300,20 +330,17 @@ static void paintRow(Row row, int y, int idx) {
     case ADVANCED:
         segment(156, y, 312, advancedOpen[tune] ? "Hide timing controls" : "Show timing controls", 0);
         break;
-    case PAINT:
-        activePaint = tune;
-        segment(156, y, 312, paintNames[work.paint[tune].palette], 0);
-        for (int x = 0; x < pt(76); x++)
-            box(pt(170) + x, pt(y + 10), 1, pt(10), color(x / (double)pt(75)));
-        activePaint = MODE_COUNT;
+    case PAINT: {
+        char name[64];
+        paletteLabel(tune, name, sizeof name);
+        segment(156, y, 312, "", 0);
+        paintRamp(tune, 169, y + 8, 92, 14);
+        centeredText(pt(270), pt(y + 15), textFont, WHITE, name, 0);
         chevron(pt(445), pt(y + 15), pt(4), 0, pt(2), DIM);
         break;
+    }
     case GRADIENT:
-        for (int x = 0; x < pt(308); x++) {
-            double d = fmax(0, pt(10) - min(x, pt(308) - 1 - x));
-            int half = round(sqrt(fmax(0, pt(10) * pt(10) - d * d)));
-            box(pt(157) + x, pt(y + 15) - half, 1, half * 2, color(x / (double)pt(307)));
-        }
+        paintRamp(MODE_COUNT, 157, y + 5, 307, 20);
         break;
     case SWATCHES:
         choiceGroup(y, 3, (const char *[]){"Low", style.useMid ? "Mid" : "+ Mid", "High"}, -1);
@@ -389,7 +416,10 @@ static const char *panelHint(void) {
                : *background ? "Enter chooses a file. Press Right to select Remove."
                              : "Press Enter to choose a background picture or video.";
     if (r.kind == STREAM) return "Show two wide waveforms with a slim stereo meter between them.";
-    if (r.kind == PAINT) return "Choose a ramp, reverse it or edit three colors for this meter.";
+    if (r.kind == PAINT) {
+        if (emberMap(tune)) return "Ember map is active. Choosing a palette switches to the palette map.";
+        return "Use shared or a local palette; reverse flips this meter's ramp.";
+    }
     if (r.value == &work.sensitivity)
         return "100% is calibrated dB. Higher values change bar travel, not timing.";
     if (r.value == &style.rmsTime)
@@ -419,7 +449,10 @@ static const char *panelHint(void) {
     if (r.value == &style.waveChannels) return "L / R shows left above the line and right below.";
     if (r.value == &dynamics.averageMs) return "Average recent peaks. Longer windows ignore brief jumps.";
     if (r.value == &dynamics.waveInk)
-        return "Peak Hz follows the strongest frequency. Tone reacts to treble too.";
+        return "Peak Hz: strongest FFT component, not always fundamental. Tone: fast local brightness.";
+    if (r.value == &style.heatMap)
+        return work.paint[SPECTROGRAM].palette ? "Local palette overrides the map. Use shared, then choose Ember if wanted."
+                                             : "Ember uses its own ramp. Palette uses the shared colors.";
     if (r.value == &dynamics.peakMs) return "Short windows let peak markers release sooner after a hit.";
     if (r.value == &dynamics.reactiveBars) return "Color the entire bar by its channel level as it changes.";
     if (r.value == &dynamics.riseMs) return "Shorter rise means faster movement. 0 ms is immediate.";
@@ -605,12 +638,47 @@ static Row primaryMeterRow(int id) {
     static const int index[MODE_COUNT] = {1, 1, 3, 2, 0, 1, 0, 0};
     return meterRows[id][index[id]];
 }
-static void paletteLabel(int id, char *text, size_t n) {
-    int paint = work.paint[id].palette;
-    if (paint == SHARED)
-        snprintf(text, n, "Shared (%s)", paintNames[opt.palette + 1]);
-    else
-        snprintf(text, n, "%s", paintNames[paint]);
+// Native string menus keep their OS focus, keyboard, and check marks. A
+// framed bitmap adds the exact palette without changing the system theme.
+static HBITMAP menuRamp(Paint paint) {
+    int width = max(30, (int)round(dpi * 38)), height = max(12, (int)round(dpi * 14));
+    int edge = max(1, (int)round(dpi)), inside = width - edge * 2;
+    BITMAPINFO info = {0};
+    info.bmiHeader = (BITMAPINFOHEADER){sizeof(BITMAPINFOHEADER), width, -height, 1, 32, BI_RGB};
+    uint32_t *pixels = NULL;
+    HBITMAP bitmap = CreateDIBSection(NULL, &info, DIB_RGB_COLORS, (void **)&pixels, NULL, 0);
+    if (!bitmap || !pixels) {
+        if (bitmap) DeleteObject(bitmap);
+        return NULL;
+    }
+    int id = paint.palette ? paint.palette : opt.palette + 1;
+    for (int x = 0; x < width; x++) {
+        uint32_t c = x < edge || x >= width - edge ? pixelValue(rampFrame())
+            : pixelValue(sampleStop(id, rampIndex((x - edge) / (double)(inside - 1), paint.reverse) / 511., &paint));
+        for (int y = 0; y < height; y++)
+            pixels[y * width + x] = 0xff000000 |
+                (y < edge || y >= height - edge ? pixelValue(rampFrame()) : c);
+    }
+    return bitmap;
+}
+static void attachMenuRamp(HMENU menu, Paint paint) {
+    HBITMAP bitmap = menuRamp(paint);
+    if (!bitmap) return;
+    MENUITEMINFOA info = {.cbSize = sizeof info, .fMask = MIIM_BITMAP, .hbmpItem = bitmap};
+    if (!SetMenuItemInfoA(menu, GetMenuItemCount(menu) - 1, TRUE, &info)) DeleteObject(bitmap);
+}
+static void releaseMenuRamps(HMENU menu) {
+    for (int i = 0; i < GetMenuItemCount(menu); i++) {
+        MENUITEMINFOA info = {.cbSize = sizeof info, .fMask = MIIM_BITMAP | MIIM_SUBMENU};
+        if (GetMenuItemInfoA(menu, i, TRUE, &info)) {
+            if (info.hSubMenu) releaseMenuRamps(info.hSubMenu);
+            if (info.hbmpItem) DeleteObject(info.hbmpItem);
+        }
+    }
+}
+static void destroyMeterMenu(HMENU menu) {
+    releaseMenuRamps(menu);
+    DestroyMenu(menu);
 }
 static HMENU createPaintMenu(int id) {
     HMENU menu = CreatePopupMenu();
@@ -619,18 +687,30 @@ static HMENU createPaintMenu(int id) {
     snprintf(shared, sizeof shared, "Use shared (%s)", paintNames[opt.palette + 1]);
     for (int i = 0; i < PAINT_COUNT; i++) {
         if (i == CUSTOM) continue;
-        AppendMenuA(menu, MF_STRING | (p->palette == i ? MF_CHECKED : 0), 10 + i, i == SHARED ? shared : paintNames[i]);
+        if (AppendMenuA(menu, MF_STRING | (p->palette == i && !emberMap(id) ? MF_CHECKED : 0),
+                        10 + i, i == SHARED ? shared : paintNames[i])) {
+            Paint preview = *p;
+            preview.palette = i;
+            attachMenuRamp(menu, preview);
+        }
     }
-    AppendMenuA(menu, MF_STRING | (p->reverse ? MF_CHECKED : 0), 2, "Reverse gradient");
+    if (emberMap(id)) {
+        char next[80];
+        snprintf(next, sizeof next, "Switch to shared %s (%s)", paintNames[opt.palette + 1],
+                 p->reverse ? "forward" : "reversed");
+        AppendMenuA(menu, MF_STRING, 2, next);
+    } else
+        AppendMenuA(menu, MF_STRING | (p->reverse ? MF_CHECKED : 0), 2, "Reverse gradient");
     HMENU custom = CreatePopupMenu();
-    AppendMenuA(custom, MF_STRING, 30, "Start...");
+    AppendMenuA(custom, MF_STRING, 30, p->reverse ? "Start (right)..." : "Start...");
     AppendMenuA(custom, MF_STRING, 31, "Middle...");
-    AppendMenuA(custom, MF_STRING, 32, "End...");
+    AppendMenuA(custom, MF_STRING, 32, p->reverse ? "End (left)..." : "End...");
     AppendMenuA(menu, MF_POPUP | (p->palette == CUSTOM ? MF_CHECKED : 0), (UINT_PTR)custom, "Custom colors");
+    if (p->palette == CUSTOM) attachMenuRamp(menu, *p);
     if (id == WAVEFORM) {
         AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
-        AppendMenuA(menu, MF_STRING, 3, "Rainbow by tone");
-        AppendMenuA(menu, MF_STRING, 4, "White bass / violet highs");
+        if (AppendMenuA(menu, MF_STRING, 3, "Rainbow by tone")) attachMenuRamp(menu, (Paint){RAINBOW});
+        if (AppendMenuA(menu, MF_STRING, 4, "White bass / violet highs")) attachMenuRamp(menu, (Paint){FROST});
     }
     return menu;
 }
@@ -702,7 +782,7 @@ static void meterMenu(int id, HWND owner) {
     if (owner == panel) SetTimer(window, 42, 16, NULL);
     int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, at.x, at.y, 0, owner, NULL);
     if (owner == panel) KillTimer(window, 42);
-    DestroyMenu(menu);
+    destroyMeterMenu(menu);
     if (!cmd) return;
     if (cmd == 1 || cmd == 8 || cmd == 9 || (cmd >= 30 && cmd <= 32)) {
         if (!panel || !IsWindowVisible(panel)) openPanel();

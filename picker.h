@@ -34,7 +34,8 @@ static void pickerBegin(int meter, int index) {
     picker.drag = 0;
     if (meter != MODE_COUNT) {
         Paint *p = &work.paint[meter];
-        int id = p->palette ? p->palette : opt.palette + 1;
+        int id = meter == SPECTROGRAM && !style.heatMap && p->palette == SHARED
+                     ? EMBER : p->palette ? p->palette : opt.palette + 1;
         for (int i = 0; i < 3; i++)
             picker.colors[i] = sampleStop(id, i * .5, p);
         picker.useMid = picker.colors[1] != vivid(.5, picker.colors[0], 0, picker.colors[2], 0);
@@ -54,6 +55,22 @@ static void pickerRelease(void) {
     if (GetCapture() == panel) ReleaseCapture();
 }
 
+static Paint pickerPaint(void) {
+    // Preserve the preset's existing reverse bit and three-stop format.
+    Paint draft = {CUSTOM, work.paint[picker.meter].reverse,
+                   {picker.colors[0], picker.colors[1], picker.colors[2]}};
+    if (!picker.useMid) draft.stops[1] = vivid(.5, draft.stops[0], 0, draft.stops[2], 0);
+    return draft;
+}
+static COLORREF pickerRampColor(double t) {
+    if (picker.meter == MODE_COUNT)
+        return vivid(rampIndex(t, 0) / 511., picker.colors[0], picker.colors[1], picker.colors[2], picker.useMid);
+    Paint draft = pickerPaint();
+    return sampleStop(CUSTOM, rampIndex(t, draft.reverse) / 511., &draft);
+}
+static COLORREF rampFrame(void) {
+    return opt.light ? RGB(142, 149, 160) : RGB(96, 104, 116);
+}
 static void pickerClose(int apply) {
     if (apply && picker.typing && strlen(picker.hex) != 6) return;
     pickerRelease();
@@ -61,11 +78,7 @@ static void pickerClose(int apply) {
     slideDirection = -1;
     entrance = (Motion){0, 1, clockMs(), &entrance};
     if (apply && picker.meter != MODE_COUNT) {
-        Paint *p = &work.paint[picker.meter];
-        p->palette = CUSTOM;
-        for (int i = 0; i < 3; i++) p->stops[i] = picker.colors[i];
-        // Keep the existing three-stop preset format for an automatic midpoint.
-        if (!picker.useMid) p->stops[1] = vivid(.5, p->stops[0], 0, p->stops[2], 0);
+        work.paint[picker.meter] = pickerPaint();
         if (picker.meter == SPECTROGRAM) style.heatMap = 1;
         resetGraph = 1;
         refresh();
@@ -100,7 +113,7 @@ static void pickerField(int y, int height, enum PickerField field) {
         for (int x = 0; x < W; x++) {
             double t = (double)x / (W - 1);
             COLORREF c = field == PALETTE_RAMP
-                             ? vivid(t, picker.colors[0], picker.colors[1], picker.colors[2], picker.useMid)
+                             ? pickerRampColor(t)
                          : plane ? hsv(picker.hue, t, 1)
                                  : hsv(t * 360, 1, 1);
             if (plane) {
@@ -114,6 +127,7 @@ static void pickerField(int y, int height, enum PickerField field) {
         }
         if (plane) previousHue = picker.hue;
     }
+    if (field == PALETTE_RAMP) pill(pt(17), pt(y - 1), pt(452), pt(height + 2), rampFrame());
     int radius = pt(min(24, height));
     HRGN mask = CreateRoundRectRgn(pt(18), pt(y), pt(468) + 1, pt(y + height) + 1, radius, radius);
     int saved = SaveDC(dc);
@@ -136,7 +150,8 @@ static void pickerMarker(int x, int y, COLORREF c) {
 }
 
 static void paintPicker(void) {
-    const char *stops[] = {"Low", "Mid", "High"};
+    int reversed = picker.meter < MODE_COUNT && work.paint[picker.meter].reverse;
+    const char *stops[] = {reversed ? "Start (right)" : "Start", "Mid", reversed ? "End (left)" : "End"};
     COLORREF selected = picker.colors[picker.index];
     COLORREF surfaceColor = opt.light ? RGB(231, 235, 242) : RGB(38, 40, 49);
     box(0, 0, pt(486), pt(505), BG);
