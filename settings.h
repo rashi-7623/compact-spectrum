@@ -390,6 +390,11 @@ static const char *panelHint(void) {
                                : "Log gives each octave equal space, making bass easier to see.";
     if (r.value == &opt.floor) return "The quietest level visible at the bottom of the plot.";
     if (r.value == &display.live) return "Live adapts all eight meters to the signal level.";
+    if (r.value == &style.waveGain && !display.live)
+        return display.waveLinear ? "100% keeps the usual trace size. Changes display only."
+                                  : "100% adds 0 dB. Raise gain to show quieter sounds.";
+    if (r.value == &style.scopeGain && !display.live)
+        return "Fixed bends high peaks into headroom without shrinking other samples.";
     if (r.value == &style.scopeGain || r.value == &style.waveGain || r.value == &style.stereoZoom)
         return display.live ? "Switch to Fixed to use this gain. Live adjusts it for you."
                             : "Resize the graph without changing playback volume.";

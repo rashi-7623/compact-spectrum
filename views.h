@@ -1,6 +1,7 @@
 static double waveHeight(double amplitude) {
     if (amplitude <= 0) return 0;
     if (display.waveLinear) return amplitude;
+    if (!isfinite(amplitude)) return 0;
     return fmax(0., 1. - 20 * log10(amplitude) / display.waveFloor);
 }
 // Preserve the fixed reference height. Only the tip of each transient bends
@@ -17,6 +18,9 @@ static void drawWaveform(int l, int t, int w, int h, uint32_t grid) {
     int tracks = style.waveChannels == 1 || style.waveChannels == 2 ? 1 : 2;
     static Zoom zoom;
     double gain = viewGain(&zoom, livePeak, style.waveGain * .01, frameTime, paused);
+    // 100% is stored as 1000 for the original Linear trace size. On a dB
+    // scale the same reference adds 0 dB, including Live's relative lift.
+    if (!display.waveLinear) gain *= .1;
     double half = h * .27 / (style.waveChannels == 3 ? 2 : 1);
     for (int k = 0; k < tracks; k++) {
         int c = tracks == 2 ? k : style.waveChannels - 1;
@@ -36,7 +40,9 @@ static void drawWaveform(int l, int t, int w, int h, uint32_t grid) {
                 b = fmax(b, q.high[c]);
             }
             double level = fmax(-a, b);
-            if (level < .00001) continue;
+            // The old Linear noise gate must not mask valid dB samples
+            // above a lower user-selected dB floor.
+            if (display.waveLinear ? level < .00001 : (!isfinite(level) || level <= 0.)) continue;
             uint32_t ink = waveInk(hz, level, i / (double)w);
             if (!style.waveChannels) {
                 int height = (int)round(waveExtent(level * gain) * half);
@@ -249,6 +255,14 @@ static void drawLevels(int l, int t, int w, int h, uint32_t grid, const double *
         if (labels) caption(x, bottom + px(2), 1, DIM, c ? "R" : "L", CENTER_TEXT);
     }
 }
+// The same signed transfer applies to either channel. Keep the nominal
+// Fixed amplitude linear, then ease only a high sample into headroom.
+static double fixedScopeExtent(double sample) {
+    double a = fabs(sample);
+    if (a <= 1.) return .30 * sample;
+    double extra = a - 1.;
+    return copysign(.30 + .18 * extra / (.60 + extra), sample);
+}
 static void drawScope(int l, int t, int w, int h, uint32_t grid, const double *peak) {
     int y = t + h / 2;
     int len = min(traceFrames, max(2, displayRate * style.scopeMs / 1000));
@@ -266,25 +280,29 @@ static void drawScope(int l, int t, int w, int h, uint32_t grid, const double *p
                   : style.scopeChannel == 2 ? peak[1]
                                             : fmax(peak[0], peak[1]);
     double gain = viewGain(&zoom, display.live ? livePeak : high, style.scopeGain * .01, frameTime, paused);
-    // Nominal full scale spans 60% of the pane. Fit exceptional peaks
-    // with one common factor, preserving the shape of both channels.
-    double maxSample = 0;
-    for (int i = start; i < start + len; i++) {
-        double a = trace[2 * i], b = trace[2 * i + 1];
-        double p = style.scopeChannel == 1   ? fabs(a)
-                   : style.scopeChannel == 2 ? fabs(b)
-                   : style.scopeChannel == 3 ? fabs(.5 * (a + b))
-                                             : fmax(fabs(a), fabs(b));
-        maxSample = fmax(maxSample, p);
+    // Only Live may fit the full visible span with a shared factor. Fixed
+    // never changes an ordinary sample because another point is louder.
+    double amplitude = h * .30 * gain;
+    if (display.live) {
+        double maxSample = 0;
+        for (int i = start; i < start + len; i++) {
+            double a = trace[2 * i], b = trace[2 * i + 1];
+            double p = style.scopeChannel == 1   ? fabs(a)
+                       : style.scopeChannel == 2 ? fabs(b)
+                       : style.scopeChannel == 3 ? fabs(.5 * (a + b))
+                                                 : fmax(fabs(a), fabs(b));
+            maxSample = fmax(maxSample, p);
+        }
+        amplitude /= fmax(1., maxSample * gain * .30 / .48);
     }
-    double amplitude = h * .30 * gain / fmax(1., maxSample * gain * .30 / .48);
     for (int k = 0; k < layers; k++) {
         int c = style.scopeChannel == 2 ? 1 : k;
         for (int i = 0; i < len; i++) {
             const double *pair = trace + 2 * (start + i);
             double z = style.scopeChannel == 3 ? (pair[0] + pair[1]) * .5 : pair[c];
             if (style.scopeChannel == 4) z = (c ? -1 : 1) * fabs(z);
-            line[i] = (Vertex){l + i * (w - 1) / (len - 1), y - round(amplitude * z)};
+            double height = display.live ? amplitude * z : h * fixedScopeExtent(z * gain);
+            line[i] = (Vertex){l + i * (w - 1) / (len - 1), y - round(height)};
         }
         if (paletteId() == RAINBOW) {
             for (int i = 1; i < len; i++)

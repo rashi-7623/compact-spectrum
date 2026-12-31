@@ -119,7 +119,14 @@ static void waveformSurge(void) {
         memset(frame, 0, sizeof frame);
         drawWaveform(0, 0, 200, 100, 0);
         int top = columnHeight(199);
-        assert(top > 54 && top <= 98 && columnHeight(198) < top);
+        // dB at the 100% reference no longer includes the legacy +20 dB.
+        // The default +1.58 dB Live ceiling gives about 53 lit pixels
+        // after the soft knee and center rule. Linear keeps its old size.
+        printf("Live Waveform %s: strong %d/nearby %d px\n",
+               linear ? "Linear" : "dB", top, columnHeight(198));
+        fflush(stdout);
+        assert(columnHeight(198) < top &&
+               (linear ? top > 54 && top <= 98 : top >= 51 && top <= 54));
     }
     display = FIXED_DISPLAY;
     updateLiveLevel(0);
@@ -149,6 +156,259 @@ static void joinedWaveform(void) {
         assert(hits[ch] > 0 && !hits[1 - ch]);
         assert(frame[(ch ? 74 : 25) * 200 + 199] != 0);
     }
+}
+static int waveSideHeight(double left, double right, int ch) {
+    historyReset(&audioHistory, 48000);
+    for (int i = 0; i < 200; i++) historyPush(&audioHistory, (Block){.high = {left, right}});
+    memset(frame, 0, sizeof frame);
+    drawWaveform(0, 0, 200, 100, 0);
+    int lit = 0;
+    for (int y = ch ? 51 : 0; y < (ch ? 100 : 50); y++) lit += frame[y * 200 + 20] != 0;
+    return lit;
+}
+
+static uint32_t scopeFrame[864 * 100];
+static int scopeSampleY(int x, int side) {
+    int best = -1;
+    for (int y = side ? 51 : 0; y < (side ? 100 : 50); y++)
+        if (scopeFrame[y * 864 + x]) {
+            assert(best < 0); // At a constant, isolated column there is one line.
+            best = y;
+        }
+    return best;
+}
+
+static void fixedReferences(void) {
+    Display savedDisplay = display;
+    Visual savedStyle = style;
+    Settings savedOpt = opt;
+    Plot savedPlot = plot;
+    opt = defaults;
+    opt.grid = 0;
+    display = FIXED_DISPLAY;
+    style = automatic;
+    style.waveMs = 1000;
+    style.waveChannels = 0;
+    activePaint = WAVEFORM;
+    plot = (Plot){.data = frame, .stride = 200, .right = 200, .bottom = 100};
+    display.waveLinear = 0;
+    const int expected[] = {0, 0, 0, 4, 9, 14, 18, 23, 27};
+    int good = 1;
+    for (int i = 0; i < 9; i++) {
+        int db = -80 + i * 10;
+        int height = waveSideHeight(pow(10., db / 20.), 0, 0);
+        printf("Fixed Waveform 100%% at %+d dBFS: %d px (reference %d)\n", db, height, expected[i]);
+        good &= height == expected[i];
+    }
+    int boosted = 0, right = 0, linear = 0;
+    style.waveGain = 2000;
+    boosted = waveSideHeight(.001, 0, 0);
+    style.waveGain = 1000;
+    right = waveSideHeight(0, .1, 1);
+    display.waveLinear = 1;
+    linear = waveSideHeight(.1, 0, 0);
+    printf("Waveform: +6 dB at floor=%d px; right -20 dBFS=%d px excluding center; Linear reference=%d px\n",
+           boosted, right, linear);
+    good &= boosted == 3 && right == 17 && linear == 27;
+
+    // Live expresses gain as a fraction of that dB reference as well.
+    // Hold the exact sample, use a larger legal ceiling so the response
+    // spans enough actual pixels to verify the delayed adaptation.
+    display.waveLinear = 0;
+    display.live = 1;
+    display.maximum = 3200;
+    livePeak = .02;
+    frameTime += 16;
+    int waveStart = waveSideHeight(.01, 0, 0);
+    int waveLoud = waveStart;
+    for (int i = 0; i < 200; i++) {
+        frameTime += 16;
+        waveLoud = waveSideHeight(.01, 0, 0);
+    }
+    livePeak = 0;
+    frameTime += 16;
+    int waveSilent = waveSideHeight(.01, 0, 0);
+    livePeak = 1;
+    frameTime += 16;
+    int waveInitialDrop = waveSideHeight(.01, 0, 0);
+    int waveRecovered = waveInitialDrop;
+    for (int i = 0; i < 300; i++) {
+        frameTime += 16;
+        waveRecovered = waveSideHeight(.01, 0, 0);
+    }
+    printf("Live dB Waveform held sample: start %d, quiet lift %d, silence %d, loud step %d, recovery %d px\n",
+           waveStart, waveLoud, waveSilent, waveInitialDrop, waveRecovered);
+    good &= waveStart == 9 && waveLoud == 14 && waveSilent == waveLoud &&
+            waveInitialDrop == waveLoud && waveRecovered == 0;
+    display = FIXED_DISPLAY;
+    drawWaveform(0, 0, 200, 100, 0);
+    // The same stored gain is still the useful 10x reference in Linear.
+    style.scopeChannel = 0;
+    style.scopeMs = 18;
+    style.scopeTrigger = 1;
+    style.scopeGain = 1000;
+    activePaint = SCOPE;
+    displayRate = rate = 48000;
+    trace = samples;
+    traceFrames = 8192;
+    traceEnd = 8192;
+    plot = (Plot){.data = scopeFrame, .stride = 864, .right = 864, .bottom = 100};
+    for (int i = 0; i < traceFrames; i++) {
+        trace[2 * i] = .1;
+        trace[2 * i + 1] = -.05;
+    }
+    int fixedL[3], fixedR[3], tip = 0;
+    for (int j = 0; j < 3; j++) {
+        trace[2 * 8100] = j == 1 ? 1. : .1;
+        memset(scopeFrame, 0, sizeof scopeFrame);
+        drawScope(0, 0, 864, 100, 0, (double[]){trace[2 * 8100], .05});
+        fixedL[j] = 50 - scopeSampleY(50, 0);
+        fixedR[j] = scopeSampleY(50, 1) - 50;
+        if (j == 1)
+            for (int y = 0; y < 50; y++)
+                if (scopeFrame[y * 864 + 772]) {tip = 50 - y; break;}
+    }
+    printf("Fixed Scope L %d/%d/%d px, R %d/%d/%d px, exceptional peak %d px\n",
+           fixedL[0], fixedL[1], fixedL[2], fixedR[0], fixedR[1], fixedR[2], tip);
+    good &= fixedL[0] == 30 && fixedL[1] == 30 && fixedL[2] == 30 &&
+            fixedR[0] == 15 && fixedR[1] == 15 && fixedR[2] == 15 && tip > 30 && tip <= 48;
+
+    // Gain is common to both channels below the knee. Live retains its
+    // shared peak fit and follows the same response curve, including silence.
+    style.scopeGain = 500;
+    memset(scopeFrame, 0, sizeof scopeFrame);
+    drawScope(0, 0, 864, 100, 0, (double[]){.1, .05});
+    int lowL = 50 - scopeSampleY(50, 0), lowR = scopeSampleY(50, 1) - 50;
+    good &= lowL == 15 && lowR == 8;
+    style.scopeGain = 1000;
+    memset(scopeFrame, 0, sizeof scopeFrame);
+    drawScope(0, 0, 864, 100, 0, (double[]){.1, .05});
+    display.live = 1;
+    livePeak = .05;
+    frameTime += 16;
+    memset(scopeFrame, 0, sizeof scopeFrame);
+    drawScope(0, 0, 864, 100, 0, (double[]){.1, .05});
+    int liveStart = 50 - scopeSampleY(50, 0);
+    for (int i = 0; i < 200; i++) {
+        frameTime += 16;
+        memset(scopeFrame, 0, sizeof scopeFrame);
+        drawScope(0, 0, 864, 100, 0, (double[]){.1, .05});
+    }
+    int liveEnd = 50 - scopeSampleY(50, 0), liveR = scopeSampleY(50, 1) - 50;
+    livePeak = 0;
+    frameTime += 16;
+    memset(scopeFrame, 0, sizeof scopeFrame);
+    drawScope(0, 0, 864, 100, 0, (double[]){.1, .05});
+    int silentGain = 50 - scopeSampleY(50, 0);
+    trace[2 * 8100] = 1.;
+    livePeak = 1.;
+    frameTime += 16;
+    memset(scopeFrame, 0, sizeof scopeFrame);
+    drawScope(0, 0, 864, 100, 0, (double[]){1., .05});
+    int fitL = 50 - scopeSampleY(50, 0), fitR = scopeSampleY(50, 1) - 50;
+    printf("Scope 50%% %d/%d px, Live start/end L %d/%d, R %d, silence %d, shared fit %d/%d\n",
+           lowL, lowR, liveStart, liveEnd, liveR, silentGain, fitL, fitR);
+    good &= liveStart == 30 && liveEnd == 36 && liveR == 18 && silentGain == liveEnd &&
+            fitL == 5 && abs(fitL - 2 * fitR) <= 1;
+    // Restore shared state and reset the Live Zoom instance for later tests.
+    display = FIXED_DISPLAY;
+    trace[2 * 8100] = .1;
+    drawScope(0, 0, 864, 100, 0, (double[]){.1, .05});
+    updateLiveLevel(0);
+    display = savedDisplay;
+    style = savedStyle;
+    opt = savedOpt;
+    plot = savedPlot;
+    activePaint = MODE_COUNT;
+    fflush(stdout);
+    assert(good);
+}
+// dB floor must determine visibility independently of the legacy Linear
+// low-amplitude cutoff. Compare both selected channels against the scaled
+// reference and the joined view against its existing one-pixel center rule.
+static void quietFloorReference(void) {
+    Display savedDisplay = display;
+    Visual savedStyle = style;
+    Settings savedOpt = opt;
+    Plot savedPlot = plot;
+    display = FIXED_DISPLAY;
+    display.waveLinear = 0;
+    style = automatic;
+    opt = defaults;
+    opt.grid = 0;
+    style.waveMs = 1000;
+    activePaint = WAVEFORM;
+    plot = (Plot){.data = frame, .stride = 200, .right = 200, .bottom = 100};
+    int all = 0, mismatches = 0, monotonic = 1;
+    const int floors[] = {-120, -96, -60, -12}, gains[] = {100, 1000, 2000, 3200};
+    for (int f = 0; f < 4; f++) {
+        display.waveFloor = floors[f];
+        for (int g = 0; g < 4; g++) {
+            style.waveGain = gains[g];
+            int prev[4] = {0};
+            for (int db = -130; db <= 0; db += 5) {
+                double amplitude = pow(10., db / 20.);
+                double normalized = fmax(0., 1. - (db + 20 * log10(gains[g] * .001)) / floors[f]);
+                if (normalized > 1.) {
+                    double excess = normalized - 1.;
+                    normalized = 1. + excess / (1. + excess / (.49 / .27 - 1.));
+                }
+                double raw = 27 * normalized;
+                int expected = (int)round(raw);
+                int measured[4];
+                style.waveChannels = 1;
+                measured[0] = waveSideHeight(amplitude, 0, 0);
+                style.waveChannels = 2;
+                measured[1] = waveSideHeight(0, amplitude, 0);
+                style.waveChannels = 0;
+                measured[2] = waveSideHeight(amplitude, 0, 0);
+                measured[3] = waveSideHeight(0, amplitude, 1);
+                for (int ch = 0; ch < 4; ch++) {
+                    int ref = ch == 3 ? max(0, expected - 1) : expected;
+                    // Floating-point rounding at an exact half-pixel can
+                    // differ by one; don't tolerate general pixel errors.
+                    int tie = fabs(raw - floor(raw) - .5) < 1e-9;
+                    mismatches += measured[ch] != ref && !(tie && abs(measured[ch] - ref) <= 1);
+                    monotonic &= measured[ch] >= prev[ch];
+                    prev[ch] = measured[ch];
+                    all++;
+                }
+                if (floors[f] == -120 && gains[g] == 1000 && db >= -125 && db <= -105) {
+                    printf("Quiet floor %d dBFS: L/R selected=%d/%d px joined=%d/%d ref=%d\n",
+                           db, measured[0], measured[1], measured[2], measured[3], expected);
+                }
+            }
+        }
+    }
+    printf("Quiet floor matrix: %d values, %d mismatch, monotonic %d\n", all, mismatches, monotonic);
+    fflush(stdout);
+    assert(!mismatches && monotonic);
+    display.waveFloor = -120;
+    style.waveGain = 1000;
+    style.waveChannels = 1;
+    int invalid = waveSideHeight(0, 0, 0) + waveSideHeight(NAN, 0, 0) +
+                  waveSideHeight(INFINITY, 0, 0) + waveSideHeight(-1, 0, 0);
+    // A distant full-scale beat does not change an already-visible quiet
+    // historical sample at the corrected floor.
+    const double a = pow(10., -110. / 20.);
+    int before = waveSideHeight(a, 0, 0);
+    audioHistory.blocks[199].high[0] = 1.;
+    memset(frame, 0, sizeof frame);
+    drawWaveform(0, 0, 200, 100, 0);
+    int after = 0;
+    for (int y = 0; y < 50; y++) after += frame[y * 200 + 20] != 0;
+    display.waveLinear = 1;
+    style.waveChannels = 0;
+    int linear = waveSideHeight(.1, 0, 0);
+    printf("Quiet floor/gain/channel matrix: %d values, %d mismatch, monotonic %d, invalid %d, history %d/%d, Linear %d\n",
+           all, mismatches, monotonic, invalid, before, after, linear);
+    fflush(stdout);
+    display = savedDisplay;
+    style = savedStyle;
+    opt = savedOpt;
+    plot = savedPlot;
+    activePaint = MODE_COUNT;
+    assert(!mismatches && monotonic && !invalid && before == 2 && after == before && linear == 27);
 }
 static void dynamicsTest(void) {
     assert(validDynamics(dynamics));
@@ -298,6 +558,8 @@ int main(void) {
     heatTest();
     waveformSurge();
     joinedWaveform();
+    fixedReferences();
+    quietFloorReference();
     uint32_t pink = rgb8(236, 0, 165), lime = rgb8(100, 255, 104);
     for (int i = 0; i <= 100; i++) {
         double h, s, v;
