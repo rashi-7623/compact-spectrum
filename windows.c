@@ -257,12 +257,14 @@ static void maximizeWindow(void) {
 }
 static int dragHeight(int h) { return min(px(64), min(h * 46 / 100, max(px(52), h / 3))); }
 static int captionAt(POINT p, int h) {
+    RECT lane;
+    if (compactCaptionLane(&lane)) return PtInRect(&lane, p);
     int limit = dragHeight(h);
     int i = paneAt(p);
     if (meterCount > 1 && i >= 0) {
         if (panes[i].top) return 0;
         // Leave a body target above the first horizontal divider in short stacks.
-        limit = min(limit, panes[i].bottom / 2);
+        limit = min(limit, max(px(5) + 1, panes[i].bottom / 2));
     }
     return p.y < limit && dividerAt(p) < 0;
 }
@@ -915,10 +917,14 @@ void meter_draw(const double *db, size_t n, int fresh) {
         int col = x > 0, row = y > 0;
         int ax = l, ay = t, aw = width, ah = height;
         if (meterCount > 1) {
-            ax = x + px(5);
-            ay = y + px(4);
-            aw = x2 - ax - px(5);
-            ah = y2 - ay - px(4);
+            // Padding is optional; the signal area is not. Reserve room for
+            // at least eight logical pixels whenever this pane can hold them.
+            int padX = min(px(5), max(0, (x2 - x - px(8)) / 2));
+            int padY = min(px(4), max(0, (y2 - y - px(8)) / 2));
+            ax = x + padX;
+            ay = y + padY;
+            aw = x2 - ax - padX;
+            ah = y2 - ay - padY;
         }
         if (meterList[idx] == LEVELS && !locked && ay < px(39)) {
             // Keep the same scale on hover. A short row can use the gap
@@ -935,19 +941,22 @@ void meter_draw(const double *db, size_t n, int fresh) {
                 ah -= inset;
             }
         }
-        if (aw < 8 || ah < 8) continue;
         activePaint = meterList[idx];
         plot.left = x;
         plot.top = y;
         plot.right = x2;
         plot.bottom = y2;
         plot.captions = 0;
+        if (aw > 0 && ah > 0) {
+            if (meterList[idx] == SPECTRUM)
+                moving |= drawSpectrum(ax, ay, aw, ah, db, n, grid);
+            else
+                otherView(meterList[idx], ax, ay, aw, ah, db, n, grid);
+        }
+        // Separators remain visible even in a squeezed cell with no spare
+        // margin. Paint them last so a graph cannot cover the drag boundary.
         if (col) plotBox(x, y, 1, y2 - y, grid);
         if (row) plotBox(x, y, x2 - x, 1, grid);
-        if (meterList[idx] == SPECTRUM)
-            moving |= drawSpectrum(ax, ay, aw, ah, db, n, grid);
-        else
-            otherView(meterList[idx], ax, ay, aw, ah, db, n, grid);
         activePaint = MODE_COUNT;
         if (plot.captions) {
             int state = SaveDC(dc);

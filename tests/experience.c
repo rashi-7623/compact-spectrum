@@ -148,6 +148,281 @@ static void compactLayout(int width, double factor) {
     DestroyWindow(window);
 }
 
+// Dense canvases must display signal, not just the toolbar or separators.
+// Prime the heat history before freezing: a freshly frozen spectrogram has
+// no signal by design and would otherwise give a false blank-pane failure.
+static double denseTrace[16384], denseDb[4096];
+static void denseSignal(void) {
+    historyReset(&audioHistory, 48000);
+    trace = denseTrace;
+    traceFrames = 8192;
+    traceEnd = 144000;
+    rate = displayRate = 48000;
+    for (int i = 0; i < 4096; i++) denseDb[i] = -39 + 18 * sin(i * .031);
+    for (int i = 0; i < 144000; i++) {
+        double t = i / 48000., amp = .2 + .12 * sin(13 * t) + .3 * exp(-25 * fmod(t, .33));
+        double v[2] = {amp * sin(t * 2761), amp * .78 * sin(t * 4417 + .9)};
+        historySample(&audioHistory, v);
+        if (i >= 144000 - 8192) memcpy(trace + (i - 144000 + 8192) * 2, v, sizeof v);
+    }
+    uint32_t sample = 0;
+    plot = (Plot){.data = &sample, .stride = 1, .right = 1, .bottom = 1};
+    paused = 0;
+    frameTime = clockMs();
+    for (int j = 0; j <= 40; j++) {
+        frameTime += style.heatSpeed * 16;
+        drawSpectrogram(0, 0, 1, 1, denseDb, 4096);
+    }
+    plot = (Plot){0};
+    paused = 1;
+}
+static int clientTarget(POINT p, int w) {
+    if (action(p.x, p.y, w) >= 0) return 0;
+    POINT q = p;
+    ClientToScreen(window, &q);
+    return proc(window, WM_NCHITTEST, 0, MAKELPARAM(q.x, q.y)) == HTCLIENT;
+}
+static int paneTarget(int i, int w) {
+    RECT a = panes[i];
+    for (int y = a.top; y < a.bottom; y++)
+        for (int x = a.left + 1; x < a.right; x += max(1, (a.right - a.left) / 16)) {
+            POINT p = {x, y};
+            if (paneAt(p) == i && dividerAt(p) < 0 && clientTarget(p, w)) return 1;
+        }
+    return 0;
+}
+static int dividerTarget(int i, int w) {
+    Divider d = dividers[i];
+    RECT a = d.strip;
+    for (int y = max(0, a.top); y < a.bottom; y++)
+        for (int x = max(0, a.left); x < min(w, a.right); x += max(1, (a.right - a.left) / 32)) {
+            POINT p = {x, y};
+            if (dividerAt(p) == i && clientTarget(p, w)) return 1;
+        }
+    return 0;
+}
+static int dividerVisible(int i, int w, int h, int on) {
+    RECT a = dividers[i].strip;
+    uint32_t ink = pixelValue(RGB(29, 29, 29));
+    if (dividers[i].axis) {
+        int y = (a.top + a.bottom) / 2;
+        if (y < 0 || y >= h) return 0;
+        for (int x = a.left; x < a.right; x++) {
+            if (on && y < px(37) && (x < px(217) || x >= w - px(96))) continue;
+            if (on && y >= px(37) && y < px(65) && x < px(280)) continue;
+            if ((plot.data[(size_t)y * w + x] & 0xffffff) == ink) return 1;
+        }
+    } else {
+        int x = (a.left + a.right) / 2;
+        if (x < 0 || x >= w) return 0;
+        for (int y = a.top; y < a.bottom; y++) {
+            if (on && y < px(37) && (x < px(217) || x >= w - px(96))) continue;
+            if (on && y >= px(37) && y < px(65) && x < px(280)) continue;
+            if ((plot.data[(size_t)y * w + x] & 0xffffff) == ink) return 1;
+        }
+    }
+    return 0;
+}
+static int captionHeight(int w, int h) {
+    int best = 0;
+    for (int x = px(5); x < w - px(5); x++) {
+        int run = 0;
+        for (int y = px(5); y < min(h, px(60)); y++) {
+            POINT p = {x, y}, q = p;
+            ClientToScreen(window, &q);
+            int caption = action(x, y, w) < 0 && dividerAt(p) < 0 &&
+                          proc(window, WM_NCHITTEST, 0, MAKELPARAM(q.x, q.y)) == HTCAPTION;
+            run = caption ? run + 1 : 0;
+            best = max(best, run);
+        }
+    }
+    return best;
+}
+static int visibleSignal(RECT cell, int w, int on) {
+    // Exclude separator lines, reference grid, app background and toolbar.
+    // At rest toolbar exclusion is unnecessary. On hover, count only the
+    // guaranteed exposed part of each pane regardless of cursor position.
+    uint32_t bg = pixelValue(RGB(10, 10, 10)), grid = pixelValue(RGB(29, 29, 29));
+    int count = 0;
+    for (int y = cell.top + 1; y < cell.bottom; y++)
+        for (int x = cell.left + 1; x < cell.right; x++) {
+            if (on && y < px(37) && (x < px(217) || x >= w - px(96))) continue;
+            // The transient tooltip appears below the left toolbar.
+            if (on && y >= px(37) && y < px(65) && x < px(280)) continue;
+            uint32_t value = plot.data[(size_t)y * plot.stride + x] & 0xffffff;
+            count += value != bg && value != grid;
+        }
+    return count;
+}
+static void denseLayout(int shape, int count, int logicalH, double factor) {
+    opt = defaults;
+    opt.zoom = 100;
+    opt.grid = 0;
+    style = automatic;
+    display = FIXED_DISPLAY;
+    dynamics = DEFAULT_DYNAMICS;
+    work = INITIAL_WORKSPACE;
+    dpi = factor;
+    fonts();
+    int w = px(600), h = px(logicalH);
+    window = CreateWindowW(L"STATIC", L"", WS_POPUP, 0, 0, w, h, NULL, NULL, NULL, NULL);
+    if (!window) {
+        expect("Dense layout: hidden client", 0);
+        return;
+    }
+    meterCount = count;
+    for (int j = 0; j < count; j++) meterList[j] = j;
+    commitOrder();
+    layout = (Arrangement){.shape = shape};
+    modalFrame = 1;
+    keyboardTools = showHandle = locked = 0;
+    denseSignal();
+    int geometry = 1, body = 0, dividersOK = 0, captionOK = 0, lit[2] = {0}, rules[2] = {0};
+    RECT before[MAX_PANES];
+    for (int on = 0; on < 2; on++) {
+        expanded = on;
+        repaint = resetGraph = 1;
+        meter_draw(denseDb, 4096, 1);
+        GdiFlush();
+        if (!plot.data || plot.stride != w || canvasHeight != h) {
+            geometry = 0;
+            break;
+        }
+        if (!on) {
+            memcpy(before, panes, sizeof before);
+            captionOK = captionHeight(w, h) >= (shape == DOWN ? px(8) : max(1, px(8) - 1));
+            for (int j = 0; j < count; j++) body += paneTarget(j, w);
+            for (int j = 0; j < dividerCount; j++) dividersOK += dividerTarget(j, w);
+        } else if (memcmp(before, panes, sizeof before)) {
+            geometry = 0;
+        }
+        for (int j = 0; j < dividerCount; j++) rules[on] += dividerVisible(j, w, h, on);
+        for (int j = 0; j < count; j++) {
+            int pixels = visibleSignal(panes[j], w, on);
+            if (pixels > 0) lit[on]++;
+            else printf("  no exposed signal: mode %s, hover %d\n", modes[meterList[j]], on);
+        }
+    }
+    printf("Dense shape=%d count=%d H=%d scale=%.1f: signal idle/hover %d/%d, body %d, divider %d/%d, rules %d/%d\n",
+           shape, count, logicalH, factor, lit[0], lit[1], body, dividersOK, dividerCount, rules[0], rules[1]);
+    expect("Dense layout: all signals at rest", lit[0] == count);
+    expect("Dense layout: every signal exposed on hover", lit[1] == count);
+    expect("Dense layout: all bodies, dividers and caption reachable",
+           body == count && dividersOK == dividerCount && dividerCount == count - 1 && captionOK);
+    expect("Dense layout: separator pixels at rest and hover", rules[0] == dividerCount && rules[1] == dividerCount);
+    expect("Dense layout: pane geometry unchanged on hover", geometry);
+
+    if (shape == DOWN && count == 8 && logicalH == 104) {
+        // Move the compact stereo bars into the first pane, then move its
+        // separator by one logical pixel. Neither gesture removes a body.
+        swapPanes(0, LEVELS);
+        arrange(w, h);
+        int at = panes[0].bottom;
+        dragSplit = dividerAt((POINT){w / 2, at});
+        if (dragSplit >= 0) moveDivider((POINT){w / 2, at + px(1)});
+        dragSplit = -1;
+        arrange(w, h);
+        int reachable = 1;
+        for (int j = 0; j < count; j++) reachable &= paneTarget(j, w);
+        expect("Dense column: reordered levels and moved divider keep bodies",
+               meterList[0] == LEVELS && panes[0].bottom > at && reachable);
+        work.paint[LEVELS] = (Paint){MONO};
+        work.sensitivity = 100;
+        style.rmsPeaks = 0;
+        style.rmsStyle = 1;
+        int bars[2] = {0}, all[2] = {0};
+        for (int on = 0; on < 2; on++) {
+            expanded = on;
+            resetGraph = repaint = 1;
+            meter_draw(denseDb, 4096, 1);
+            GdiFlush();
+            for (int y = 0; y < panes[0].bottom; y++)
+                bars[on] += (plot.data[(size_t)y * w + px(430)] & 0xffffff) == pixelValue(WHITE);
+            for (int j = 0; j < count; j++) all[on] += visibleSignal(panes[j], w, on) > 0;
+        }
+        printf("  dense reordered levels: lit heights %d/%d px, signals %d/%d\n",
+               bars[0], bars[1], all[0], all[1]);
+        expect("Dense column: first level bar stays lit at constant height", bars[0] > 0 && bars[0] == bars[1]);
+        expect("Dense column: every signal drawn after reorder/resize", all[0] == count && all[1] == count);
+    }
+    releaseChrome();
+    releaseCanvas();
+    DestroyWindow(window);
+    window = NULL;
+    paused = 0;
+}
+// The large matrix checks images and all target categories. Also sample
+// contiguous target extents in the minimum-width layouts, where a single
+// reachable pixel would not be a useful drag target.
+static void denseHitGeometry(int shape, int width, int logicalH, int count, double factor) {
+    opt = defaults;
+    opt.zoom = 100;
+    layout = (Arrangement){.shape = shape};
+    work = INITIAL_WORKSPACE;
+    dpi = factor;
+    fonts();
+    int w = px(width), h = px(logicalH);
+    window = CreateWindowW(L"STATIC", L"", WS_POPUP, 0, 0, w, h, NULL, NULL, NULL, NULL);
+    if (!window) {
+        expect("Dense hit map: hidden client", 0);
+        return;
+    }
+    meterCount = count;
+    for (int j = 0; j < count; j++) meterList[j] = j;
+    commitOrder();
+    arrange(w, h);
+    int captions = captionHeight(w, h), body = 0, divider = 0, topWidths[2] = {0}, topHeights[2] = {0};
+    for (int i = 0; i < count; i++) {
+        RECT a = panes[i];
+        int height = 0, widthRun = 0;
+        // Decile samples match the independent QA probe, not lucky pixels.
+        for (int j = 1; j <= 9; j++) {
+            int x = a.left + (a.right - a.left) * j / 10, run = 0;
+            for (int y = a.top; y < a.bottom; y++) {
+                POINT p = {x, y};
+                run = paneAt(p) == i && dividerAt(p) < 0 && clientTarget(p, w) ? run + 1 : 0;
+                height = max(height, run);
+            }
+        }
+        body += height > 0;
+        if (i < 2) {
+            topHeights[i] = height;
+            for (int y = a.top; y < a.bottom; y++) {
+                int run = 0;
+                for (int x = a.left; x < a.right; x++) {
+                    POINT p = {x, y};
+                    run = paneAt(p) == i && dividerAt(p) < 0 && clientTarget(p, w) ? run + 1 : 0;
+                    widthRun = max(widthRun, run);
+                }
+            }
+            topWidths[i] = widthRun;
+        }
+    }
+    for (int i = 0; i < dividerCount; i++) divider += dividerTarget(i, w);
+    toolStripGeometry(w);
+    int buttons = 1;
+    for (int i = 0, n = narrowStrip ? 5 : 7; i < n; i++) {
+        int x = (toolLeft(i, w) + toolRight(i, w)) / 2;
+        buttons &= action(x, px(21), w) == toolAt(i);
+    }
+    printf("Hit map W%d H%d shape%d count%d scale%.1f: caption %dpx, bodies %d/%d, dividers %d/%d, first bodies %dx%d %dx%d\n",
+           width, logicalH, shape, count, factor, captions, body, count, divider, dividerCount,
+           topWidths[0], topHeights[0], topWidths[1], topHeights[1]);
+    expect("Dense hit map: continuous caption and all bodies/dividers",
+           captions >= (shape == DOWN ? px(8) : max(1, px(8) - 1)) && body == count && divider == dividerCount);
+    expect("Dense hit map: all hover tools retain reachable centers", buttons);
+    if (shape == TILES && width == 265 && logicalH == 104) {
+        expect("Dense grid: both first-row body lanes are usable",
+               topWidths[0] >= px(8) && topHeights[0] >= px(8) &&
+               topWidths[1] >= px(8) && topHeights[1] >= px(8));
+    }
+    if (width == 800) {
+        RECT lane;
+        expect("Normal canvas: default caption and toolbar geometry", !compactCaptionLane(&lane) && !splitTools);
+    }
+    DestroyWindow(window);
+    window = NULL;
+}
 int main(void) {
     SetProcessDPIAware();
     QueryPerformanceFrequency(&frequency);
@@ -160,6 +435,19 @@ int main(void) {
     for (int step = 2; step <= 4; step++) {
         compactLayout(800, step * .5);
         compactLayout(265, step * .5);
+    }
+    for (int n = 6; n <= 8; n++)
+        for (int i = 0; i < 3; i++)
+            for (int q = 2; q <= 4; q++)
+                denseLayout(DOWN, n, (int[]){104, 127, 128}[i], q * .5);
+    for (int shape = TILES; shape <= ACROSS; shape++)
+        for (int q = 2; q <= 4; q++) denseLayout(shape, 8, 104, q * .5);
+    for (int q = 2; q <= 4; q++) {
+        denseHitGeometry(DOWN, 600, 104, 8, q * .5);
+        denseHitGeometry(DOWN, 265, 104, 8, q * .5);
+        denseHitGeometry(TILES, 265, 104, 8, q * .5);
+        denseHitGeometry(ACROSS, 265, 104, 8, q * .5);
+        denseHitGeometry(DOWN, 800, 300, 3, q * .5);
     }
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

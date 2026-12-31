@@ -125,7 +125,10 @@ static void drawStereo(int l, int t, int w, int h, uint32_t grid, const double *
 
     int fan = style.stereoView == 3;
     int d = fan ? min(w * .47, h * .88) : min(w, h) * .45;
-    if (fan) y = t + h - px(8);
+    if (fan) {
+        y = t + h - min(px(8), max(1, h / 10));
+        d = min(d, y - t);
+    }
     if (opt.grid && fan) {
         Vertex arc[49];
         for (int i = 0; i <= 48; i++) {
@@ -187,7 +190,7 @@ static void drawStereo(int l, int t, int w, int h, uint32_t grid, const double *
                                             : tint(ink, alpha) + tint(row[j], 256 - alpha);
         }
     }
-    if (expanded && opt.labels) {
+    if (expanded && opt.labels && h >= px(44) && w >= px(160)) {
         sprintf(text, "L     /     R      Correlation  %+.2f", corr);
         caption(x, t + h - px(16), 0, DIM, text, CENTER_TEXT);
     }
@@ -341,7 +344,7 @@ static void drawVU(int l, int t, int w, int h, const double *avg) {
         double a = 2.1 * unit((vu + vuLift + style.vuScale) / (style.vuScale + 3.)) - 1.05;
         Vertex needle[] = {{cx, cy}, {cx + .82 * radius * sin(a), cy - .82 * radius * cos(a)}};
         plotStroke(needle, 2, WHITE, px(2));
-        if (expanded && opt.labels) {
+        if (expanded && opt.labels && h >= px(44) && w >= px(100)) {
             sprintf(text, "%c    %+.1f VU", c ? 'R' : 'L', vu);
             caption(cx, cy + 2, 0, DIM, text, CENTER_TEXT);
         }

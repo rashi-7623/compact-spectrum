@@ -1,7 +1,22 @@
 // A single hover strip leaves every control one click away.
 static const int tools[] = {QUICK_SETTINGS, 2, QUICK_DESKTOP, QUICK_FIT, QUICK_LAYOUT, 3, QUICK_SNAP};
-static int narrowStrip;
+static int narrowStrip, splitTools;
+static void toolStripGeometry(int w) {
+    narrowStrip = w < px(320);
+    // In small grids the first vertical boundary must have a real gap in
+    // the hover strip. Keep its left edge clear for a first-pane body too.
+    splitTools = narrowStrip && layout.shape == TILES && meterCount >= 5 &&
+                 panes[0].bottom > 0 && panes[0].bottom <= px(40);
+}
 static int toolAt(int i) { return narrowStrip && i == 4 ? QUICK_SNAP : tools[i]; }
+static int toolLeft(int i, int w) {
+    if (!splitTools) return px(7 + i * 30);
+    return i < 4 ? px(15 + i * 28) : w - px(115);
+}
+static int toolRight(int i, int w) {
+    if (!splitTools) return px(37 + i * 30);
+    return i < 4 ? px(15 + (i + 1) * 28) : w - px(93);
+}
 static int action(int x, int y, int w) {
     if (locked) return -1;
     if (snapGrid && x >= px(8) && x < px(140) && y >= px(6) && y < px(96)) {
@@ -11,9 +26,9 @@ static int action(int x, int y, int w) {
     }
     if (y < px(5) || y >= px(37)) return -1;
     if (x >= w - px(93)) return x > w - px(35) ? 0 : x > w - px(64) ? QUICK_MAX : 1;
-    narrowStrip = w < px(320);
+    toolStripGeometry(w);
     for (int i = 0; i < (narrowStrip ? 5 : 7); i++)
-        if (x >= px(7 + i * 30) && x < px(37 + i * 30)) return toolAt(i);
+        if (x >= toolLeft(i, w) && x < toolRight(i, w)) return toolAt(i);
     return -1;
 }
 // The same miniature monitor represents a target in both windows.
@@ -128,7 +143,11 @@ static void drawStrip(int w, int corner) {
         }
         return;
     }
-    pill(px(7), px(6), px(narrowStrip ? 150 : 210), px(30), bg);
+    if (splitTools) {
+        pill(toolLeft(0, w), px(6), toolRight(3, w) - toolLeft(0, w), px(30), bg);
+        pill(toolLeft(4, w), px(6), toolRight(4, w) - toolLeft(4, w), px(30), bg);
+    } else
+        pill(px(7), px(6), px(narrowStrip ? 150 : 210), px(30), bg);
     const char *hints[] = {"Close",
                            "Minimize",
                            pin ? "Unpin" : "Always on top",
@@ -145,7 +164,7 @@ static void drawStrip(int w, int corner) {
                            "Snap to screen"};
     for (int i = 0; i < (narrowStrip ? 5 : 7); i++) {
         int id = toolAt(i);
-        int x = px(22 + 30 * i);
+        int x = splitTools ? (toolLeft(i, w) + toolRight(i, w)) / 2 : px(22 + 30 * i);
         COLORREF ink = (id == 2 && pin) || (id == 3 && paused) ? GREEN : WHITE;
         if (hover == id)
             pill(x - px(12), y - px(12), px(24), px(24), opt.light ? RGB(222, 222, 222) : RGB(56, 56, 56));
@@ -172,7 +191,7 @@ static void overlay(UiLayer *layer, int w, int h, int corner) {
     HFONT regular = ui;
     scale *= 2;
     ui = barFont;
-    drawStrip(2 * width, corner);
+    drawStrip(2 * (corner ? width : w), corner);
     scale /= 2;
     ui = regular;
     endLayer(layer, dest, x, y);
@@ -180,7 +199,7 @@ static void overlay(UiLayer *layer, int w, int h, int corner) {
 static void drawToolbar(int w, int h) {
     if (locked) return;
     if (!expanded && !showHandle) return;
-    narrowStrip = w < px(320);
+    toolStripGeometry(w);
     overlay(&barLayer, w, h, 0);
     overlay(&cornerLayer, w, h, 1);
 }

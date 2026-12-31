@@ -11,7 +11,9 @@ static int boundary(int *position, int axis, int size, int index, int count, int
     int high = size - (count - index) * gap;
     int value = *position ? MulDiv(*position, size, 1000) : size * index / count;
     int at = max(low + gap, min(high, value));
-    int hit = max(3, px(5));
+    // Short rows need a body as well as a divider. Keep the usual forgiving
+    // target where there is space, but do not consume the entire small cell.
+    int hit = max(1, min(px(5), gap / 3));
     dividers[dividerCount++] = (Divider){
         position, axis,
         size,     low + gap,
@@ -33,7 +35,7 @@ static void arrange(int w, int h) {
         int edge = work.rail ? MulDiv(work.rail, w, 1000) : w - px(46);
         int low = (count - 1) * gap;
         edge = max(low, min(w - gap, edge));
-        int hit = px(5);
+        int hit = max(1, min(px(5), gap / 3));
         dividers[dividerCount++] = (Divider){&work.rail, 0, w, low, w - gap, {edge - hit, 0, edge + hit, h}};
         panes[--count] = (RECT){edge, 0, w, h};
         w = edge;
@@ -89,7 +91,24 @@ static int paneAt(POINT p) {
         if (PtInRect(&panes[i], p)) return i;
     return -1;
 }
+static int compactCaptionLane(RECT *lane) {
+    // A stack of tiny panes cannot share a tall full-width caption with
+    // all of its controls and dividers. Use part of the existing clear gap
+    // between the two toolbar groups. Each other x position remains a body
+    // or divider target, even where this lane spans the first two panes.
+    if (locked || layout.shape != DOWN || meterCount < 6 || panes[0].bottom >= px(24)) return 0;
+    int w = panes[0].right;
+    int left = px(w < px(320) ? 157 : 217), right = w - px(93);
+    int gap = right - left;
+    if (gap < px(12)) return 0;
+    int width = min(px(40), max(px(8), gap / 3));
+    if (w < px(320)) left = right - width;
+    *lane = (RECT){left, px(5), left + width, px(5) + px(12)};
+    return 1;
+}
 static int dividerAt(POINT p) {
+    RECT lane;
+    if (compactCaptionLane(&lane) && PtInRect(&lane, p)) return -1;
     for (int i = 0; i < dividerCount; i++)
         if (PtInRect(&dividers[i].strip, p)) return i;
     return -1;
