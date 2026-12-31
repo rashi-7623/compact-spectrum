@@ -36,7 +36,7 @@ static void refresh(void) {
     InvalidateRect(panel, NULL, FALSE);
 }
 static void setValue(Row r, int v) {
-    if (!r.value) return;
+    if (!r.value || !rowEnabled(r)) return;
     *r.value = clamp(v, r.min, r.max);
     if (r.value == &display.waveLinear || r.value == &display.live) {
         measureSheet();
@@ -215,6 +215,11 @@ static double effectiveLongMs(int *hz) {
     return traceSpan(capacity, *hz, work.traceMs) * 1000. / *hz;
 }
 static void paintRow(Row row, int y, int idx) {
+    if (!rowEnabled(row)) {
+        centeredText(pt(20), pt(y + 15), textFont, DIM, row.title, 0);
+        centeredText(pt(312), pt(y + 15), textFont, DIM, disabledReason(row), TA_CENTER);
+        return;
+    }
     int icon = row.value == &opt.grid || row.value == &display.live || row.value == &opt.light ||
                row.value == &layout.shape;
     if (icon) settingGlyph(row.value, y + 15);
@@ -245,7 +250,10 @@ static void paintRow(Row row, int y, int idx) {
             int x = 156 + 104 * (j % 3), top = y + 36 * (j / 3 - 1);
             int selected = dock.anchor == anchors[j];
             segment(x, top, 104, "", selected);
-            zoneIcon(pt(x + 50), pt(top + 15), j, pt(4), selected ? GREEN : WHITE);
+            if (anchors[j] == FREE)
+                centeredText(pt(x + 50), pt(top + 15), textFont, selected ? GREEN : WHITE, "Free", TA_CENTER);
+            else
+                zoneIcon(pt(x + 50), pt(top + 15), j, pt(4), selected ? GREEN : WHITE);
         }
         break;
     case VALUE: {
@@ -288,6 +296,9 @@ static void paintRow(Row row, int y, int idx) {
         break;
     case STREAM:
         segment(156, y, 312, "Rainbow  /  Levels  /  Long trace", 0);
+        break;
+    case ADVANCED:
+        segment(156, y, 312, advancedOpen[tune] ? "Hide timing controls" : "Show timing controls", 0);
         break;
     case PAINT:
         activePaint = tune;
@@ -343,7 +354,19 @@ static const char *panelHint(void) {
                                      "Choose a monitor and snap position, or use Free to move it.",
                                      "Save a layout and its meter settings in one of twelve slots.",
                                      "Point to a control for help."};
-    if (i < 0 || i >= rowCount()) return overview[tab];
+    if (editing >= 0) return "Enter applies; Esc or scrolling cancels the edit.";
+    if (i < 0 || i >= rowCount()) {
+        if (tab == METERS) {
+            static char status[100];
+            const char *state = outputStatus();
+            const char *meaning = paused ? "; playback unchanged" :
+                                  !strcmp(state, "No signal detected") ? "; playback state unknown" : "";
+            snprintf(status, sizeof status, "%s%s. Arrows move; Space toggles; Enter opens.", state, meaning);
+            return status;
+        }
+        if (tab == TUNE) return "Arrow keys move; Enter edits; Esc goes back.";
+        return overview[tab];
+    }
     static const char *meters[] = {"See which frequencies are loudest, from bass to treble.",
                                    "Follow the left and right channels over time.",
                                    "Read frequency vertically and time from left to right.",
@@ -359,6 +382,8 @@ static const char *panelHint(void) {
     }
     if (tab == PRESETS && i == 1 && focused == 1) return presetHint;
     Row r = rowAt(i);
+    if (!rowEnabled(r)) return disabledReason(r);
+    if (r.kind == ADVANCED) return "Timing and measurement windows. Display changes only.";
     if (r.kind == MEDIA && keyboardFocus && i == focused)
         return removeSelected ? "Remove the background from this layout. The file stays on disk."
                : *background ? "Enter chooses a file. Press Right to select Remove."
@@ -383,10 +408,11 @@ static const char *panelHint(void) {
     if (r.value == &work.traceChannel) return "Both keeps stereo peaks. Mix averages left and right.";
     if (r.value == &work.traceGain) return "Raise gain to make the trace taller without changing volume.";
     if (r.value == &work.traceFill) return "Fill the space between the trace and the center line.";
-    if (r.kind == EQUALIZE) return "Reset the pane dividers without changing the meter order.";
+    if (r.kind == EQUALIZE) return "Drag dividers to resize. Reset all pane sizes here.";
     if (r.value == &layout.shape) return "Drag a graph to swap it. Drag its edge to resize it.";
     if (r.value == &opt.grid) return "Show reference lines on all graphs that support them.";
-    if (r.value == &opt.labels) return "Show axis labels when hovering over the graph.";
+    if (r.value == &opt.labels)
+        return "Axes on hover. RMS & Peak needs no hover: tall L/R, tall and wide measured dBFS.";
     if (r.value == &style.heatLow || r.value == &opt.low) return "The lowest frequency shown, in hertz.";
     if (r.value == &style.heatHigh || r.value == &opt.high) return "The highest frequency shown, in hertz.";
     if (r.value == &style.scopeChannel) return "Both overlays the channels. Mix combines them into one.";
@@ -406,7 +432,7 @@ static const char *panelHint(void) {
         int dy = round(cursor.y / panelScale) - rowY(i) + 36;
         if (hoveredRow == i && hoverX >= 156 && hoverX < 468 && dy >= 0 && dy < 108)
             return anchorNames[anchors[dy / 36 * 3 + (hoverX - 156) / 104]];
-        return "Center restores free placement. Choose an edge or corner to snap.";
+        return "Free restores your window. Select an edge or corner to snap.";
     }
     if (r.value == &dock.depth) return "Change the thickness of a strip along a screen edge.";
     if (r.value == &style.heatScale)
@@ -575,17 +601,25 @@ static void scrollPointer(int y) {
     int track = listBottom() - listTop(), thumb = track * track / (track + scrollMax());
     if (track > thumb) scrollTo(MulDiv(y - listTop() - scrollDrag, scrollMax(), track - thumb));
 }
-static void meterMenu(int id, HWND owner) {
-    if ((unsigned)id >= MODE_COUNT) return;
+static Row primaryMeterRow(int id) {
+    static const int index[MODE_COUNT] = {1, 1, 3, 2, 0, 1, 0, 0};
+    return meterRows[id][index[id]];
+}
+static void paletteLabel(int id, char *text, size_t n) {
+    int paint = work.paint[id].palette;
+    if (paint == SHARED)
+        snprintf(text, n, "Shared (%s)", paintNames[opt.palette + 1]);
+    else
+        snprintf(text, n, "%s", paintNames[paint]);
+}
+static HMENU createPaintMenu(int id) {
     HMENU menu = CreatePopupMenu();
     Paint *p = &work.paint[id];
-    char title[64];
-    snprintf(title, sizeof title, "%s settings...", id == LEVELS ? "RMS && Peak" : modes[id]);
-    AppendMenuA(menu, MF_STRING, 1, title);
-    AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
+    char shared[48];
+    snprintf(shared, sizeof shared, "Use shared (%s)", paintNames[opt.palette + 1]);
     for (int i = 0; i < PAINT_COUNT; i++) {
         if (i == CUSTOM) continue;
-        AppendMenuA(menu, MF_STRING | (p->palette == i ? MF_CHECKED : 0), 10 + i, paintNames[i]);
+        AppendMenuA(menu, MF_STRING | (p->palette == i ? MF_CHECKED : 0), 10 + i, i == SHARED ? shared : paintNames[i]);
     }
     AppendMenuA(menu, MF_STRING | (p->reverse ? MF_CHECKED : 0), 2, "Reverse gradient");
     HMENU custom = CreatePopupMenu();
@@ -593,14 +627,72 @@ static void meterMenu(int id, HWND owner) {
     AppendMenuA(custom, MF_STRING, 31, "Middle...");
     AppendMenuA(custom, MF_STRING, 32, "End...");
     AppendMenuA(menu, MF_POPUP | (p->palette == CUSTOM ? MF_CHECKED : 0), (UINT_PTR)custom, "Custom colors");
-    AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
     if (id == WAVEFORM) {
+        AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
         AppendMenuA(menu, MF_STRING, 3, "Rainbow by tone");
         AppendMenuA(menu, MF_STRING, 4, "White bass / violet highs");
     }
-    if (id == LEVELS) AppendMenuA(menu, MF_STRING, 5, "Fast response");
-    AppendMenuA(menu, MF_STRING, 6, "Reset pane sizes");
+    return menu;
+}
+static HMENU createMeterMenu(int id) {
+    if ((unsigned)id >= MODE_COUNT) return NULL;
+    HMENU menu = CreatePopupMenu();
+    char title[96], value[48], palette[48];
+    snprintf(title, sizeof title, "%s settings...", id == LEVELS ? "RMS && Peak" : modes[id]);
+    AppendMenuA(menu, MF_STRING, 1, title);
+    Row main = primaryMeterRow(id);
+    if (main.kind == CHOICES)
+        snprintf(value, sizeof value, "%s", main.names[clamp(*main.value, 0, main.n - 1)]);
+    else
+        snprintf(value, sizeof value, "%d%s", (int)round(*main.value / (double)gainFactor(main)), main.suffix);
+    snprintf(title, sizeof title, "%s: %s...", main.title, value);
+    AppendMenuA(menu, MF_STRING, 8, title);
+    paletteLabel(id, palette, sizeof palette);
+    snprintf(title, sizeof title, "Palette: %s", palette);
+    AppendMenuA(menu, MF_POPUP, (UINT_PTR)createPaintMenu(id), title);
+    if (id == LEVELS) AppendMenuA(menu, MF_STRING, 5, "Fast response (timing only)");
+    AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
+    AppendMenuA(menu, MF_STRING, 9, "Pane layout / sizes...");
+    AppendMenuA(menu, MF_STRING, 6, "Reset all pane sizes");
     if (meterCount > 1 && showing(id)) AppendMenuA(menu, MF_STRING, 7, "Hide meter");
+    return menu;
+}
+static void focusSetting(const int *value, int kind) {
+    measureSheet();
+    for (int i = 0; i < rowCount(); i++) {
+        Row row = rowAt(i);
+        if ((value && row.value == value) || (!value && row.kind == kind)) {
+            focused = i;
+            keyboardFocus = 1;
+            showItem(i);
+            InvalidateRect(panel, NULL, FALSE);
+            return;
+        }
+    }
+}
+static int applyMeterMenu(int id, int cmd) {
+    Paint *p = &work.paint[id];
+    if (cmd >= 10 && cmd < 10 + PAINT_COUNT) p->palette = cmd - 10;
+    else if (cmd == 2) p->reverse = !p->reverse;
+    else if ((cmd == 3 || cmd == 4) && id == WAVEFORM) {
+        p->palette = cmd == 3 ? RAINBOW : FROST;
+        p->reverse = 0;
+        dynamics.waveInk = cmd == 3 ? BY_BRIGHTNESS : BY_FREQUENCY;
+    } else if (cmd == 5 && id == LEVELS) fastLevelResponse();
+    else if (cmd == 6) equalize();
+    else if (cmd == 7) flipMeter(id);
+    else return 0;
+    if (id == SPECTROGRAM && (cmd == 2 || cmd >= 10)) style.heatMap = 1;
+    changed();
+    if (panel) InvalidateRect(panel, NULL, FALSE);
+    return 1;
+}
+static void meterMenu(int id, HWND owner) {
+    if ((unsigned)id >= MODE_COUNT) return;
+    // The settings palette row opens the colors directly; the plot menu offers
+    // the same actions plus immediate navigation to the relevant control.
+    HMENU menu = owner == panel ? createPaintMenu(id) : createMeterMenu(id);
+    if (!menu) return;
     POINT at;
     GetCursorPos(&at);
     if (owner == panel && keyboardFocus) {
@@ -608,38 +700,36 @@ static void meterMenu(int id, HWND owner) {
         ClientToScreen(panel, &at);
     }
     if (owner == panel) SetTimer(window, 42, 16, NULL);
-    int cmd =
-        TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, at.x, at.y, 0, owner, NULL);
+    int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, at.x, at.y, 0, owner, NULL);
     if (owner == panel) KillTimer(window, 42);
     DestroyMenu(menu);
     if (!cmd) return;
-    if (cmd == 1 || (cmd >= 30 && cmd <= 32)) {
+    if (cmd == 1 || cmd == 8 || cmd == 9 || (cmd >= 30 && cmd <= 32)) {
         if (!panel || !IsWindowVisible(panel)) openPanel();
         if (!panel) return;
         SetForegroundWindow(panel);
         if (picking) return;
-        openPage(TUNE, id);
-        if (cmd != 1) pickerBegin(id, cmd - 30);
+        if (cmd == 9) {
+            openPage(LAYOUT, id);
+            focusSetting(NULL, EQUALIZE);
+        } else {
+            openPage(TUNE, id);
+            if (cmd == 8) focusSetting(primaryMeterRow(id).value, VALUE);
+            if (cmd >= 30) pickerBegin(id, cmd - 30);
+        }
         return;
     }
-    if (cmd >= 10 && cmd < 10 + PAINT_COUNT) p->palette = cmd - 10;
-
-    if (cmd == 2) p->reverse = !p->reverse;
-    if (cmd == 3 || cmd == 4) {
-        p->palette = cmd == 3 ? RAINBOW : FROST;
-        p->reverse = 0;
-        dynamics.waveInk = cmd == 3 ? BY_BRIGHTNESS : BY_FREQUENCY;
-    }
-    if (cmd == 5) fastLevelResponse();
-    if (cmd == 6) equalize();
-    if (cmd == 7) flipMeter(id);
-    if (id == SPECTROGRAM && (cmd == 2 || cmd >= 10)) style.heatMap = 1;
-    changed();
-    if (panel) InvalidateRect(panel, NULL, FALSE);
+    applyMeterMenu(id, cmd);
+}
+static int scrollbarAt(int x, int y) {
+    return !picking && x >= 470 && y >= listTop() && y < listBottom() && scrollMax();
 }
 static void panelClick(int x, int y) {
+    measureSheet();
+    // Decide before moving focus: the numeric edit's WM_KILLFOCUS otherwise
+    // commits its draft even when the click only starts scrolling.
+    finishEdit(!scrollbarAt(x, y));
     SetFocus(panel);
-    finishEdit(1);
     measureSheet();
     if (x < 0) {
         int id = railAt(x, y);
@@ -653,7 +743,7 @@ static void panelClick(int x, int y) {
         pickerClick(x, y - pickerOffset() + pickerScroll);
         return;
     }
-    if (x >= 470 && y >= listTop() && y < listBottom() && scrollMax()) {
+    if (scrollbarAt(x, y)) {
         int track = listBottom() - listTop(), thumb = track * track / (track + scrollMax());
         int delta = y - listTop() - scrollY * (track - thumb) / scrollMax();
         scrollDrag = delta >= 0 && delta < thumb ? delta : thumb / 2;
@@ -737,6 +827,19 @@ static void panelClick(int x, int y) {
         return;
     }
     Row r = rowAt(i);
+    if (!rowEnabled(r)) {
+        focused = i;
+        InvalidateRect(panel, NULL, FALSE);
+        return;
+    }
+    if (r.kind == ADVANCED) {
+        advancedOpen[tune] = !advancedOpen[tune];
+        focused = i;
+        measureSheet();
+        showItem(i);
+        InvalidateRect(panel, NULL, FALSE);
+        return;
+    }
     if (r.kind == TOGGLE || r.kind == LOGIN) {
         focused = i;
         if (r.kind == TOGGLE)
@@ -895,6 +998,8 @@ static void panelKey(int key) {
         return;
     }
     Row r = rowAt(i);
+    if (!rowEnabled(r)) return;
+    if (r.kind == ADVANCED && d) return;
     int x = d < 0 ? 180 : d > 0 ? 430 : 300;
     switch (r.kind) {
     case ANCHOR: {
@@ -1010,7 +1115,7 @@ static LRESULT CALLBACK panelProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_MOUSEWHEEL: {
         if (drag >= 0 || scrollDrag >= 0 || picker.drag) return 0;
         if (editing >= 0) {
-            finishEdit(1);
+            finishEdit(0);
             SetFocus(panel);
         }
         measureSheet();

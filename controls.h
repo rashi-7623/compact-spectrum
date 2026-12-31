@@ -17,7 +17,8 @@ enum {
     ANCHOR,
     STREAM,
     PAINT,
-    DEPTH
+    DEPTH,
+    ADVANCED
 };
 typedef struct {
     const char *title;
@@ -79,7 +80,7 @@ static Row displayRows[] = {PICK("Scale", display.live, 2, "Fixed", "Live"),
 static Row basics[] = {PICK("Layout", layout.shape, 3, "Grid", "Row", "Column"),
                        ACTION("Pane sizes", EQUALIZE),
                        SWITCH("Grid (all views)", opt.grid),
-                       SWITCH("Show labels", opt.labels),
+                       SWITCH("Axis labels on hover", opt.labels),
                        {0}};
 static Row colorRows[] = {
     PICK("Theme", opt.light, 2, "Dark", "Light"),

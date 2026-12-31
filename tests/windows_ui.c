@@ -179,16 +179,33 @@ int main(void) {
     clickAt(115, rowY(4) + 15);
     assert(tune == LEVELS);
 
-    clickAt(420, rowY(4) + 15);
-    assert(dynamics.reactiveBars);
+    int dynamicRow = -1;
+    for (int i = 0; i < rowCount(); i++)
+        if (rowAt(i).value == &dynamics.reactiveBars) dynamicRow = i;
+    assert(dynamicRow >= 0);
+    showItem(dynamicRow);
+    int reactive = dynamics.reactiveBars;
+    clickAt(420, rowY(dynamicRow) + 15);
+    assert(dynamics.reactiveBars != reactive);
     openPage(TUNE, SPECTRUM);
     wheel(panel, -120);
     assert(scrollY > 0);
-    clickAt(416, rowY(3) + 14);
-    assert(editing == 3);
-    int before = scrollY;
+    int threshold = -1;
+    for (int i = 0; i < rowCount(); i++) if (rowAt(i).value == &opt.gate) threshold = i;
+    assert(threshold >= 0);
+    showItem(threshold);
+    clickAt(416, rowY(threshold) + 14);
+    assert(editing == threshold);
+    int before = scrollY, gate = opt.gate;
+    SetWindowTextA(input, "-40");
     wheel(input, -120);
-    assert(scrollY > before && editing == -1);
+    assert(scrollY > before && editing == -1 && opt.gate == gate);
+    showItem(threshold);
+    clickAt(416, rowY(threshold) + 14);
+    assert(editing == threshold);
+    SetWindowTextA(input, "-30");
+    clickAt(475, listBottom() - 4);
+    assert(editing == -1 && opt.gate == gate);
     panelKey(VK_END);
     assert(scrollY == scrollMax());
 

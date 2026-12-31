@@ -91,6 +91,15 @@ static void levelSettings(void) {
     const char *hint = panelHint();
     expect("Levels: Sensitivity explains calibration and travel vs timing",
            strstr(hint, "calibrated") && strstr(hint, "travel") && strstr(hint, "not timing"));
+    int entry = -1, visibleTiming = 0;
+    for (int i = 1; i < rowCount(); i++) {
+        if (rowAt(i).kind == ADVANCED) entry = i;
+        visibleTiming += advancedRow(rowAt(i));
+    }
+    expect("Levels: timing collapsed behind Advanced", entry > 0 && !visibleTiming);
+    focused = entry;
+    panelKey(VK_RETURN);
+    expect("Levels: Advanced expands in place", advancedOpen[LEVELS] && focused == entry);
     int timing = 0;
     for (int i = 1; i < rowCount(); i++) {
         Row row = rowAt(i);
@@ -102,6 +111,8 @@ static void levelSettings(void) {
         if (row.value == &dynamics.decayDb) timing += strstr(hint, "Sensitivity") != NULL;
     }
     expect("Levels: timing controls explain windows, rise, decay and quick response", timing == 4);
+    focused = entry; panelKey(VK_RETURN);
+    expect("Levels: Advanced collapses without losing the header", !advancedOpen[LEVELS] && focused == entry);
     hoveredRow = -1;
 }
 static void compactLayout(int width, double factor) {
@@ -447,6 +458,146 @@ static void longHistory(void) {
     plot=(Plot){0};
     DestroyWindow(window);window=NULL;
 }
+static int findSetting(const int *value, int kind) {
+    for(int i=0;i<rowCount();i++) {
+        Row r=rowAt(i);
+        if(value ? r.value==value : r.kind==kind)return i;
+    }
+    return -1;
+}
+static void settingsContinuity(void) {
+    HWND oldWindow=window,oldPanel=panel,oldInput=input;
+    window=CreateWindowW(L"STATIC",L"",WS_POPUP,0,0,600,104,NULL,NULL,NULL,NULL);
+    panel=CreateWindowW(L"STATIC",L"",WS_POPUP,0,0,652,900,NULL,NULL,NULL,NULL);
+    input=CreateWindowW(L"EDIT",L"",WS_CHILD,0,0,84,30,panel,NULL,NULL,NULL);
+    expect("Settings: isolated hidden main/panel/editor", window&&panel&&input);
+    if(!window||!panel||!input) return;
+    opt=defaults;work=INITIAL_WORKSPACE;style=automatic;display=FIXED_DISPLAY;dynamics=DEFAULT_DYNAMICS;
+    locked=0;panelScale=1;panelHeight=900;scrollY=0;tab=PLACEMENT;dock.anchor=FREE;
+    measureSheet();
+    int positions[5];
+    const int *values[]={&dock.depth,NULL,&opt.width,&opt.height,&opt.opacity};
+    for(int k=0;k<5;k++)positions[k]=rowY(findSetting(values[k],SIZES))+15;
+    for(int a=0;a<9;a++) {
+        dock.anchor=a;measureSheet();
+        int same=1,available=0;
+        for(int k=0;k<5;k++){
+            int i=findSetting(values[k],SIZES);if(i<0){same=0;continue;}
+            same&=positions[k]==rowY(i)+15 && hintAt(205,positions[k])==i;
+            int should=k==0?edgeDock():k==4||a==FREE;
+            same&=rowEnabled(rowAt(i))==should;
+            available+=rowEnabled(rowAt(i));
+            if(!should){
+                int width=opt.width,height=opt.height,opacity=opt.opacity,depth=dock.depth;
+                panelClick(205,positions[k]);focused=i;panelKey(VK_RIGHT);
+                panelKey(VK_RETURN);setValue(rowAt(i),33);
+                same&=width==opt.width&&height==opt.height&&opacity==opt.opacity&&depth==dock.depth&&focused==i&&editing<0;
+            }
+        }
+        printf("Placement anchor%d: enabled %d/5, opacity %d, stable row locations %d\n",a,available,opt.opacity,same);
+        expect("Settings: fixed placement block and disabled input across every snap",same);
+    }
+    dock.anchor=FREE;
+    // Reproduced old Free Window size -> corner Opacity hit at this x.
+    opt.opacity=100;dock.anchor=TOP_RIGHT;measureSheet();panelClick(205,positions[1]);
+    panelClick(205,338); // Original vulnerable Free-size / corner-Opacity coordinate.
+    expect("Settings: old corner overlap click no longer changes opacity",opt.opacity==100);
+    dock.anchor=FREE;
+    // Test all genuine native popup structures, without displaying them.
+    for(int id=0;id<MODE_COUNT;id++){
+        mode=id;options=standard;selectMeters();
+        HMENU m=createMeterMenu(id);char first[96]={0},main[96]={0},colorTitle[96]={0},sizeTitle[96]={0};
+        GetMenuStringA(m,0,first,sizeof first,MF_BYPOSITION);
+        GetMenuStringA(m,8,main,sizeof main,MF_BYCOMMAND);
+        GetMenuStringA(m,2,colorTitle,sizeof colorTitle,MF_BYPOSITION);
+        GetMenuStringA(m,9,sizeTitle,sizeof sizeTitle,MF_BYCOMMAND);
+        HMENU sub=GetSubMenu(m,2);Row target=primaryMeterRow(id);
+        char expectedPalette[48];paletteLabel(id,expectedPalette,sizeof expectedPalette);
+        int good=m&&sub&&strstr(first,id==LEVELS?"RMS && Peak":modes[id])&&strstr(main,target.title)&&
+                 strstr(colorTitle,expectedPalette)&&strstr(sizeTitle,"sizes");
+        if(sub)good&=!!(GetMenuState(sub,10+work.paint[id].palette,MF_BYCOMMAND)&MF_CHECKED);
+        printf("Menu %d: %s | %s | %s | %s\n",id,first,main,colorTitle,sizeTitle);
+        DestroyMenu(m);
+        expect("Settings: each meter menu names target, primary value, palette and layout",good);
+        openPage(TUNE,id);focusSetting(target.value,VALUE);
+        expect("Settings: each primary menu route focuses the same control",focused>=0&&rowAt(focused).value==target.value);
+        Paint before[MODE_COUNT];memcpy(before,work.paint,sizeof before);
+        int shared=opt.palette;
+        repaint=0;activePaint=id;uint32_t orig=color(.42);
+        int next=before[id].palette==FROST?ICE:FROST;
+        applyMeterMenu(id,10+next);uint32_t changedColor=color(.42);
+        int neighbors=1;
+        for(int n=0;n<MODE_COUNT;n++)if(n!=id)neighbors&=!memcmp(before+n,work.paint+n,sizeof(Paint));
+        expect("Settings: context color applies immediately to only its meter",
+               repaint&&work.paint[id].palette==next&&opt.palette==shared&&neighbors&&orig!=changedColor);
+        work.paint[id]=before[id];
+        activePaint=MODE_COUNT;
+    }
+    // Every page and expanded timing row must remain reachable with a short
+    // settings viewport. Repeat logical geometry under three display scales.
+    for(int s=2;s<=4;s++){
+        panelScale=s*.5;panelHeight=320;
+        int all=1;
+        for(int p=0;p<TAB_COUNT+MODE_COUNT;p++){
+            tab=p<TAB_COUNT?p:TUNE;tune=p<TAB_COUNT?0:p-TAB_COUNT;advancedOpen[tune]=1;
+            scrollY=0;measureSheet();int count=rowCount();
+            for(int i=0;i<count;i++){showItem(i);int y=rowY(i)+15;
+                all&=y>=listTop()&&y<listBottom()&&hintAt(205,y)==i;}
+            panelKey(VK_HOME);all&=focused==0&&scrollY==0;
+            panelKey(VK_END);all&=focused==count-1&&scrollY==scrollMax();
+            advancedOpen[tune]=0;
+        }
+        expect("Settings: short page reachability, Home/End, expanded timing",all);
+    }
+    panelScale=1;tab=TUNE;tune=LEVELS;scrollY=0;measureSheet();
+    int first=findSetting(&work.sensitivity,VALUE);work.sensitivity=100;
+    editRow=rowAt(first);editing=first;SetWindowTextA(input,"145");
+    panelProc(panel,WM_MOUSEWHEEL,MAKEWPARAM(0,(WORD)-120),MAKELPARAM(100,100));
+    expect("Settings: wheel cancels numeric draft and scrolls without changing value",
+           work.sensitivity==100&&editing==-1&&scrollY>0);
+    editRow=rowAt(first);editing=first;SetWindowTextA(input,"160");
+    handleEdit(input,WM_KEYDOWN,VK_ESCAPE,0);
+    expect("Settings: Escape cancels numeric draft",work.sensitivity==100&&editing==-1);
+    editRow=rowAt(first);editing=first;SetWindowTextA(input,"180");
+    handleEdit(input,WM_KEYDOWN,VK_RETURN,0);
+    expect("Settings: Enter commits numeric draft",work.sensitivity==180&&editing==-1);
+    // Both the scrollbar track and thumb are scrolling, not a value commit.
+    scrollY=0;editRow=rowAt(first);editing=first;SetWindowTextA(input,"199");
+    panelClick(475,listBottom()-4);
+    int bottomScroll=scrollY;
+    expect("Settings: scrollbar track cancels draft before focus changes",
+           work.sensitivity==180&&editing==-1&&bottomScroll>0&&scrollDrag>=0);
+    panelProc(panel,WM_MOUSEMOVE,0,MAKELPARAM(641,listTop()+2));
+    expect("Settings: scrollbar drag changes only scroll position",
+           work.sensitivity==180&&scrollY<bottomScroll&&editing==-1);
+    panelProc(panel,WM_LBUTTONUP,0,0);
+    scrollY=0;editRow=rowAt(first);editing=first;SetWindowTextA(input,"201");
+    panelClick(475,listTop()+4);
+    expect("Settings: scrollbar thumb cancels draft even before motion",
+           work.sensitivity==180&&editing==-1&&scrollDrag>=0);
+    panelProc(panel,WM_LBUTTONUP,0,0);
+    scrollY=0;editRow=rowAt(first);editing=first;SetWindowTextA(input,"190");
+    int dynamic=findSetting(&dynamics.reactiveBars,VALUE),reactive=dynamics.reactiveBars;
+    panelClick(420,rowY(dynamic)+15);
+    expect("Settings: ordinary control click commits draft as before",
+           work.sensitivity==190&&editing==-1&&dynamics.reactiveBars!=reactive);
+    tab=LAYOUT;measureSheet();hoveredRow=findSetting(&opt.labels,VALUE);focused=-1;
+    expect("Settings: label help covers hover axes and persistent roomy RMS readouts",
+           strstr(panelHint(),"L/R")&&strstr(panelHint(),"measured dBFS")&&strstr(panelHint(),"needs no hover"));
+    tab=METERS;hoveredRow=focused=-1;paused=0;capture=NULL;rate=0;
+    expect("Settings: missing output is not described as silence",strstr(panelHint(),"Output capture unavailable")!=NULL);
+    capture=&fixtureCapture;rate=48000;silent=1;lastPacket=GetTickCount64();
+    expect("Settings: connected silence is not playback state",strstr(panelHint(),"No signal detected")!=NULL&&strstr(panelHint(),"playback state unknown")!=NULL);
+    silent=0;
+    expect("Settings: received signal state",strstr(panelHint(),"Signal detected")!=NULL);
+    paused=1;
+    expect("Settings: pause described as display frozen",strstr(panelHint(),"Display frozen")!=NULL&&strstr(panelHint(),"playback unchanged")!=NULL);
+    capture=NULL;rate=paused=0;lastPacket=0;
+    DestroyWindow(input);DestroyWindow(panel);DestroyWindow(window);
+    window=oldWindow;panel=oldPanel;input=oldInput;
+    opt=defaults;work=INITIAL_WORKSPACE;style=automatic;display=FIXED_DISPLAY;dynamics=DEFAULT_DYNAMICS;
+    panelScale=1;panelHeight=570;tab=METERS;focused=hoveredRow=-1;scrollY=0;
+}
 // Dense canvases must display signal, not just the toolbar or separators.
 // Prime the heat history before freezing: a freshly frozen spectrogram has
 // no signal by design and would otherwise give a false blank-pane failure.
@@ -734,6 +885,7 @@ int main(void) {
     levelSettings();
     frozenStereo();
     longHistory();
+    settingsContinuity();
     for (int step = 2; step <= 4; step++) {
         compactLayout(800, step * .5);
         compactLayout(265, step * .5);

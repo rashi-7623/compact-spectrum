@@ -22,39 +22,64 @@ typedef struct {
     int count, end;
 } Sheet;
 static Sheet sheet;
+static int advancedOpen[MODE_COUNT]; // Session-only; stored settings are unchanged.
+static int advancedRow(Row r) {
+    return r.value == &options.smooth || r.value == &opt.release ||
+           r.value == &style.rmsTime || r.value == &dynamics.peakMs ||
+           r.value == &dynamics.riseMs || r.value == &dynamics.decayDb ||
+           r.value == &style.vuTime;
+}
+static int edgeDock(void) {
+    return dock.anchor == TOP_EDGE || dock.anchor == BOTTOM_EDGE ||
+           dock.anchor == LEFT_EDGE || dock.anchor == RIGHT_EDGE;
+}
+// A disabled row remains in the same place and cannot mutate via any input path.
+static int rowEnabled(Row r) {
+    if (r.value == &dock.depth) return !locked && edgeDock();
+    if (r.kind == SIZES || r.value == &opt.width || r.value == &opt.height) return !locked && !dock.anchor;
+    return 1;
+}
+static const char *disabledReason(Row r) {
+    return r.value == &dock.depth ? "Edge snaps only" : "Free to resize";
+}
+static int visiblePanelRow(Row r) {
+    if (r.value == &display.waveFloor && display.waveLinear) return 0;
+    if (tab == DISPLAY && !display.live && r.value != &display.live) return 0;
+    if (display.live &&
+        (r.value == &style.scopeGain || r.value == &style.waveGain || r.value == &style.stereoZoom)) return 0;
+    return 1;
+}
+static void sheetAdd(Row r, int *top, int h) {
+    if (sheet.count >= (int)(sizeof sheet.items / sizeof *sheet.items)) return;
+    sheet.items[sheet.count++] = (PanelItem){r, *top, h};
+    *top += h;
+}
 static void measureSheet(void) {
-    int top = listTop() + 4;
+    int top = listTop() + 4, advanced = 0;
     sheet.count = 0;
     Row *rows = rowsFor(tab, locked);
-    for (int i = 0; i < 16; i++) {
-        Row r = {0};
-        if (tab == METERS) {
-            if (i >= MODE_COUNT) break;
-            r.title = modes[i];
-        } else {
-            r = rows[i];
-            if (!r.title) {
-                if (tab == TUNE)
-                    sheet.items[sheet.count++] = (PanelItem){{.title = "Palette", .kind = PAINT}, top, 56};
-                if (tab == TUNE) top += 56;
-                break;
-            }
-            if (r.value == &display.waveFloor && display.waveLinear) continue;
-            if (tab == DISPLAY && !display.live && r.value != &display.live) continue;
-            if (r.kind == DEPTH) {
-                if (dock.anchor != TOP_EDGE && dock.anchor != LEFT_EDGE && dock.anchor != RIGHT_EDGE &&
-                    dock.anchor != BOTTOM_EDGE)
-                    continue;
-                r = (Row){"Strip size", &dock.depth, minStrip(dock.anchor), 900, 0, " px"};
-            }
-            if (display.live &&
-                (r.value == &style.scopeGain || r.value == &style.waveGain || r.value == &style.stereoZoom))
+    if (tab == METERS) {
+        for (int i = 0; i < MODE_COUNT; i++) sheetAdd((Row){.title = modes[i]}, &top, 62);
+    } else {
+        for (int i = 0; i < 16 && rows[i].title; i++) {
+            Row r = rows[i];
+            if (!visiblePanelRow(r)) continue;
+            if (tab == TUNE && advancedRow(r)) {
+                advanced = 1;
                 continue;
-            if (dock.anchor && (r.kind == SIZES || r.value == &opt.width || r.value == &opt.height)) continue;
+            }
+            if (r.kind == DEPTH) r = (Row){"Strip size", &dock.depth, minStrip(dock.anchor), 900, 0, " px"};
+            sheetAdd(r, &top, r.kind == ANCHOR ? 124 : 56);
         }
-        int h = tab == METERS ? 62 : r.kind == ANCHOR ? 124 : 56;
-        sheet.items[sheet.count++] = (PanelItem){r, top, h};
-        top += h;
+        if (tab == TUNE) {
+            sheetAdd((Row){.title = "Palette", .kind = PAINT}, &top, 56);
+            if (advanced) {
+                sheetAdd((Row){.title = "Advanced", .kind = ADVANCED}, &top, 56);
+                if (advancedOpen[tune])
+                    for (int i = 0; i < 15 && rows[i].title; i++)
+                        if (visiblePanelRow(rows[i]) && advancedRow(rows[i])) sheetAdd(rows[i], &top, 56);
+            }
+        }
     }
     sheet.end = top + 6;
     scrollY = max(0, min(scrollY, sheet.end - listBottom()));

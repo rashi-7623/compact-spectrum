@@ -117,8 +117,13 @@ static void paintPanel(HWND h) {
             SetTextColor(dc, DIM);
             SelectObject(dc, smallFont);
             DrawTextW(dc, background, -1, &path, DT_PATH_ELLIPSIS | DT_SINGLELINE | DT_NOPREFIX);
-        } else
-            centeredText(pt(20), pt(y + 21), smallFont, uiTint(WHITE, BG, .26), panelHint(), 0);
+        } else {
+            RECT hint = {pt(20), pt(y + 5), pt(466), pt(y + 39)};
+            SetTextAlign(dc, TA_LEFT);
+            SetTextColor(dc, uiTint(WHITE, BG, .26));
+            SelectObject(dc, smallFont);
+            DrawTextA(dc, panelHint(), -1, &hint, DT_WORDBREAK | DT_NOPREFIX);
+        }
         segment(18, y + 42, 116,
                 tab == TUNE      ? "Reset meter"
                 : tab == DISPLAY ? "Reset scale"

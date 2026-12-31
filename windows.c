@@ -249,6 +249,15 @@ static void updateDeskTools(void);
 
 #include "capture.h"
 
+// These describe what the meter observes, not the OS player's state.
+static const char *outputStatus(void) {
+    if (paused) return "Display frozen";
+    if (!capture || !rate) return "Output capture unavailable";
+    if (!silent && lastPacket && GetTickCount64() - lastPacket <= 90) return "Signal detected";
+    return "No signal detected";
+}
+static int hoverMeter = -1;
+
 // Drawing and hit testing share the same bounds at all window sizes and DPI scales.
 enum { QUICK_SETTINGS = 5, QUICK_DESKTOP, QUICK_FIT, QUICK_LAYOUT, QUICK_MAX, QUICK_SNAP, QUICK_ZONE };
 static int showHandle, keyboardTools, snapGrid;
@@ -1015,6 +1024,8 @@ void meter_draw(const double *db, size_t n, int fresh) {
                 box((a.left + a.right) / 2, a.top, 2, a.bottom - a.top, GREEN);
         }
     }
+    int pointed = paneAt(mouse);
+    hoverMeter = pointed >= 0 ? meterList[pointed] : keyboardTools && meterCount ? meterList[0] : -1;
     drawToolbar(w, h);
     RECT visible;
     if (GetClipBox(screen, &visible) != NULLREGION)

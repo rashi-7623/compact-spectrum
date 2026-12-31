@@ -135,7 +135,10 @@ static void drawStrip(int w, int corner) {
         for (int j = 0; j < 9; j++) {
             int cx = px(30 + 44 * (j % 3)), cy = px(21 + 30 * (j / 3));
             if (hover == QUICK_ZONE + j) pill(cx - px(19), cy - px(13), px(38), px(26), BG);
-            zoneIcon(cx, cy, j, px(3), dock.anchor == anchors[j] ? GREEN : WHITE);
+            if (anchors[j] == FREE)
+                centeredText(cx, cy, ui, dock.anchor == FREE ? GREEN : WHITE, "Free", TA_CENTER);
+            else
+                zoneIcon(cx, cy, j, px(3), dock.anchor == anchors[j] ? GREEN : WHITE);
         }
         if (hover >= QUICK_ZONE) {
             pill(px(146), px(41), px(110), px(24), bg);
@@ -151,7 +154,7 @@ static void drawStrip(int w, int corner) {
     const char *hints[] = {"Close",
                            "Minimize",
                            pin ? "Unpin" : "Always on top",
-                           paused ? "Resume" : "Freeze",
+                           paused ? "Resume display" : "Freeze display",
                            "Peaks",
                            "Settings",
 
@@ -173,6 +176,20 @@ static void drawStrip(int w, int corner) {
             int left = max(px(7), x - px(64));
             pill(left, px(41), px(128), px(22), bg);
             centeredText(left + px(64), px(52), ui, WHITE, hints[id], TA_CENTER);
+        }
+    }
+    // Use the existing transient hint band; never resize the plot.
+    if (hover < 0 && (unsigned)hoverMeter < MODE_COUNT) {
+        char text[80];
+        snprintf(text, sizeof text, "%s | %s", modes[hoverMeter], outputStatus());
+        int width = min(w - px(14), px(286));
+        if (width > px(60)) {
+            pill(px(7), px(41), width, px(22), bg);
+            RECT hint = {px(12), px(41), px(2) + width, px(63)};
+            SelectObject(dc, ui);
+            SetTextAlign(dc, TA_LEFT);
+            SetTextColor(dc, WHITE);
+            DrawTextA(dc, text, -1, &hint, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
         }
     }
 }
