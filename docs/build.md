@@ -15,7 +15,11 @@ Use PowerShell with Blood and its LLVM tools installed in `%LOCALAPPDATA%\Progra
 
 The UI smoke test briefly opens an isolated settings window, then runs the hidden rendering checks. For a non-interactive build, omit `-TestUI` and run `.\tests\experience.ps1` separately.
 
-Close the app before rebuilding it in place. To test and package a separate copy, run `.\package-windows.ps1`. The portable ZIP is written to `native/dist`.
+Close the app before rebuilding it in place. For an unsigned local test only, run `.\package-windows.ps1 -TestOnly`. Test archives stay in `native/test-packages`.
+
+Run `.\package-windows.ps1` for an unsigned alpha. To sign a reviewed build, run `.\package-windows.ps1 -Thumbprint <publisher-certificate-thumbprint> -TimestampServer <provider-URL>` with a trusted code-signing certificate in CurrentUser/My. Use only the printed output directory under `native/dist` for the ZIP and its matching SHA256SUMS.txt. Older packages can remain in the parent directory.
+
+If Defender quarantines a build, pause distribution. Run `.\tests\windows-detection.ps1` on the affected device to read detection history without restoring files. Investigate the exact artifact and request [Microsoft review](https://www.microsoft.com/en-us/wdsi/filesubmission) before resuming distribution. A valid signature identifies the publisher and does not establish safety.
 
 Settings and presets live under `%LOCALAPPDATA%\CompactSpectrum`. To uninstall, turn off **Start at sign-in** if enabled, quit and remove the extracted folder.
 
