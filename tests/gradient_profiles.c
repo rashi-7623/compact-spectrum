@@ -191,9 +191,86 @@ static void readPhase(void){
         ck("new process Shared Custom XOR and full LUT",good);
     }
 }
+// Isolated additional case: five explicit histories, each saved and loaded
+// by a new process. Use the actual shared editor and per-meter menu.
+typedef struct {
+    Paint paint;
+    int heatMap;
+    CsgEntry record;
+    uint32_t lut[512];
+} SpectrogramColorState;
+static SpectrogramColorState spectrogramState(void){
+    SpectrogramColorState s={0};
+    s.paint=work.paint[SPECTROGRAM];s.heatMap=style.heatMap;
+    s.record=gradientBank.entry[SPECTROGRAM];
+    for(int i=0;i<512;i++)s.lut[i]=displayedRamp(SPECTROGRAM,i/511.);
+    return s;
+}
+static int spectrogramSame(const SpectrogramColorState *a,const SpectrogramColorState *b){
+    return !memcmp(&a->paint,&b->paint,sizeof a->paint)&&a->heatMap==b->heatMap&&
+           !memcmp(&a->record,&b->record,sizeof a->record)&&!memcmp(a->lut,b->lut,sizeof a->lut);
+}
+static void spectrogramWrite(int scenario){
+    ck("fresh isolated profile",GetFileAttributesW(ini)==INVALID_FILE_ATTRIBUTES);
+    gradientClearAll();work=INITIAL_WORKSPACE;style=automatic;opt=defaults;
+    opt.palette=EMBER-1;work.paint[SPECTROGRAM]=(Paint){SHARED};style.heatMap=0;
+    if(scenario){
+        ck("select actual local Ember",applyMeterMenu(SPECTROGRAM,10+EMBER)&&
+            work.paint[SPECTROGRAM].palette==EMBER&&style.heatMap);
+        if(scenario>=3){
+            pickerBegin(SPECTROGRAM,0);pickerSetColor(RGB(16,137,214));pickerAdd(319);pickerClose(1);
+            ck("actual explicit local Custom",!picking&&work.paint[SPECTROGRAM].palette==CUSTOM&&
+                gradientStored(SPECTROGRAM)&&gradientStored(SPECTROGRAM)->has_stops);
+        }
+        if(scenario==2||scenario==4){
+            pickerBegin(SPECTROGRAM,0);pickerFlip();pickerClose(1);
+            ck("actual explicit reverse",!picking&&work.paint[SPECTROGRAM].reverse);
+        }
+    }
+    SpectrogramColorState before=spectrogramState();
+    pickerBegin(CSG_GLOBAL,1);pickerClose(1);
+    SpectrogramColorState noOp=spectrogramState();
+    ck("Global no-op leaves exact spectrogram state",spectrogramSame(&before,&noOp)&&opt.palette==EMBER-1);
+    pickerBegin(CSG_GLOBAL,1);pickerSetColor(RGB(17,243,91));pickerClose(0);
+    SpectrogramColorState cancel=spectrogramState();
+    ck("Global Cancel leaves exact spectrogram state",spectrogramSame(&before,&cancel)&&opt.palette==EMBER-1);
+    pickerBegin(CSG_GLOBAL,1);pickerSetColor(RGB(243,118,46));pickerClose(1);
+    SpectrogramColorState after=spectrogramState();
+    ck("Global changed Apply really committed Custom",!picking&&opt.palette==CUSTOM-1&&
+        gradientStored(CSG_GLOBAL)&&gradientStored(CSG_GLOBAL)->has_stops);
+    if(scenario)
+        ck("Local palette/direction/record and all 512 colors unchanged by shared Apply",spectrogramSame(&before,&after));
+    else {
+        int match=1;activePaint=SPECTROGRAM;
+        for(int i=0;i<512;i++)match&=after.lut[i]==color(i/511.);
+        ck("Shared fixed Ember changes only to real selected shared palette on Apply",
+           before.heatMap==0&&after.heatMap==1&&after.paint.palette==SHARED&&
+           !memcmp(&before.paint,&after.paint,sizeof after.paint)&&
+           memcmp(before.lut,after.lut,sizeof after.lut)&&match);
+    }
+    saveCurrent();
+    ck("Save exact committed optional gradient and INI",!dirty&&!saveFailed&&wireMatches(&gradientBank,L"Compact",L"gradient1"));
+    FILE *f=fopen("spectrogram-expected.bin","wb");
+    int wrote=f&&fwrite(&after,sizeof after,1,f)==1;if(f)fclose(f);
+    ck("record test oracle for independent process",wrote);
+}
+static void spectrogramRead(void){
+    SpectrogramColorState expected={0},actual=spectrogramState();
+    FILE *f=fopen("spectrogram-expected.bin","rb");
+    int got=f&&fread(&expected,sizeof expected,1,f)==1;if(f)fclose(f);
+    ck("fresh process preserves exact local/shared palette flags, record and all 512 colors",
+        got&&opt.palette==CUSTOM-1&&spectrogramSame(&expected,&actual));
+}
 int main(int argc,char **argv){
-    if(argc!=2||!init())return 3;
-    if(!strcmp(argv[1],"write")){
+    if((argc!=2&&argc!=3)||!init())return 3;
+    if(argc==3&&(!strcmp(argv[1],"spectrogram-write")||!strcmp(argv[1],"spectrogram-read"))){
+        int scenario=atoi(argv[2]);if(scenario<0||scenario>4)return 4;
+        if(!strcmp(argv[1],"spectrogram-write")){
+            if(GetFileAttributesW(ini)!=INVALID_FILE_ATTRIBUTES)return 4;
+            spectrogramWrite(scenario);
+        }else spectrogramRead();
+    }else if(argc!=2)return 4;
+    else if(!strcmp(argv[1],"write")){
         if(GetFileAttributesW(ini)!=INVALID_FILE_ATTRIBUTES)return 4;
         writePhase();
     }else if(!strcmp(argv[1],"read"))readPhase();else return 4;

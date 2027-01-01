@@ -54,6 +54,15 @@ static ULONGLONG saveAt;
 static HFONT ui, axis, mono, barFont;
 static void openPanel(void);
 static void meterMenu(int id, HWND owner);
+static void meterMenuAt(int id,HWND owner,POINT at,int type);
+static int popupGestureActive(void);
+static int measureNativeMenu(MEASUREITEMSTRUCT *);
+static int drawNativeMenu(DRAWITEMSTRUCT *);
+static int routeMenuMeasure(HWND,MEASUREITEMSTRUCT *);
+static int routeMenuDraw(HWND,DRAWITEMSTRUCT *);
+struct MenuSkin;
+static struct MenuSkin *menuSkin(HMENU);
+static LRESULT nativeMenuChar(HMENU,int);
 static void changed(void) {
     repaint = 1;
     dirty = 1;
@@ -341,6 +350,37 @@ static int hoverMeter = -1;
 // Drawing and hit testing share the same bounds at all window sizes and DPI scales.
 enum { QUICK_SETTINGS = 5, QUICK_DESKTOP, QUICK_FIT, QUICK_LAYOUT, QUICK_MAX, QUICK_SNAP, QUICK_CONTROLS, QUICK_ZONE };
 static int showHandle, keyboardTools, snapGrid;
+static int mainMenuFocus=-1,mainKeyFocus,mainClickMeter=-1;
+static int focusMeterID(void){
+    if((unsigned)mainMenuFocus<MODE_COUNT&&showing(mainMenuFocus))return mainMenuFocus;
+    return meterCount?meterList[0]:mode;
+}
+static int windowMenuAnchor(HWND h,LPARAM lp,POINT *anchor){
+    RECT r;GetClientRect(h,&r);arrange(r.right,r.bottom);
+    POINT at={GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
+    if(at.x==-1&&at.y==-1){
+        int id=focusMeterID();
+        for(int i=0;i<meterCount;i++)if(meterList[i]==id){
+            RECT p=panes[i];at=(POINT){(p.left+p.right)/2,(p.top+p.bottom)/2};
+            ClientToScreen(h,&at);*anchor=at;return id;
+        }
+        return -1;
+    }
+    *anchor=at;
+    if(!ScreenToClient(h,&at))return -1;
+    int i=paneAt(at);return i>=0?meterList[i]:-1;
+}
+static void contextMeterMenu(HWND h,LPARAM lp){
+    if(locked||popupGestureActive())return;
+    POINT at;int id=windowMenuAnchor(h,lp,&at);
+    if(id>=0){mainMenuFocus=id;meterMenuAt(id,h,at,0);}
+    repaint=1;
+}
+static int pointerDragged(POINT p){
+    UINT dd=window?GetDpiForWindow(window):96;if(!dd)dd=96;
+    return abs(p.x-origin.x)>=max(1,GetSystemMetricsForDpi(SM_CXDRAG,dd))||
+           abs(p.y-origin.y)>=max(1,GetSystemMetricsForDpi(SM_CYDRAG,dd));
+}
 static int nativeMoveLoop, nativeMenuLoop;
 static void maximizeWindow(void) {
     if (locked) return;
@@ -403,6 +443,13 @@ static void toggle(int i) {
 // Windows for Snap Layouts; arm updates before entering its native modal loop.
 static HWND movingWindow;
 static POINT grabOffset;
+// A second input must never enter a modal popup while a press, captured
+// editor, drag, native resize or another modal loop owns the gesture. Keep
+// that gesture alive; only its release/cancel path may end it.
+static int popupGestureActive(void) {
+    return pressed||dragGesture||dragPlanValid||movingWindow||nativeMoveLoop||
+           nativeMenuLoop||modalDepth||GetCapture()!=NULL;
+}
 static void beginMove(HWND h, POINT mouse) {
     RECT bounds;
     GetWindowRect(h, &bounds);
@@ -466,6 +513,11 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         SetWindowPos(h, NULL, p.x - offset, p.y - delta, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
     switch (msg) {
+    case WM_MEASUREITEM: if(routeMenuMeasure(h,(MEASUREITEMSTRUCT*)lp))return TRUE;break;
+    case WM_DRAWITEM: if(routeMenuDraw(h,(DRAWITEMSTRUCT*)lp))return TRUE;break;
+    case WM_MENUCHAR: if(menuSkin((HMENU)lp))return nativeMenuChar((HMENU)lp,LOWORD(wp));break;
+    case WM_CONTEXTMENU:
+        contextMeterMenu(h,lp);return 0;
     case WM_MOUSEWHEEL:
         // With inactive-window scrolling disabled, Windows can send the wheel
         // to the focused visualizer even when the pointer is over Settings.
@@ -496,6 +548,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == 42) setLock(0);
         return 0;
     case WM_ACTIVATE:
+        if(LOWORD(wp)==WA_INACTIVE){mainClickMeter=-1;mainKeyFocus=0;}
         if(dockChromeCompact&&LOWORD(wp)==WA_INACTIVE){keyboardTools=snapGrid=0;repaint=1;}
         // Hiding an owned settings window can activate its owner synchronously.
         if (locked && !hidingSettings && LOWORD(wp) != WA_INACTIVE &&
@@ -509,6 +562,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         }
         break;
     case WM_DPICHANGED: {
+        mainClickMeter=-1;
         dockCancelEdit();dockMotionID=-1;
         dpi = LOWORD(wp) / 96.;
         fonts();
@@ -570,6 +624,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         repaint = 1;
         break;
     case WM_NCRBUTTONUP:
+        if(popupGestureActive())return 0;
         if (wp == HTCAPTION && !locked) {
             POINT at = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
             ScreenToClient(h, &at);
@@ -578,6 +633,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         }
         break;
     case WM_SIZE:
+        mainClickMeter=-1;
         if(dragGesture){dockCancelEdit();}
         dockMotionID=-1;
         if (adjustingSize || applyingDock || dock.anchor || wp == SIZE_MAXIMIZED) {
@@ -626,18 +682,22 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_LBUTTONDOWN: {
         int item = action(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), r.right);
-        if(dockChromeCompact&&keyboardTools&&item<0){keyboardTools=snapGrid=0;repaint=1;}
+        if(dockChromeCompact&&keyboardTools&&item<0){keyboardTools=snapGrid=0;mainClickMeter=-1;repaint=1;return 0;}
+        if(snapGrid&&item<0){snapGrid=0;mainClickMeter=-1;repaint=1;return 0;}
         if (item >= 0) {
             toggle(item);
             return 0;
         }
         origin = (POINT){GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        mainClickMeter=-1;mainKeyFocus=0;
         dockBeginEdit();
         dragSource = dragTarget = -1;
         dragSplit = dividerAt(origin);
         dragNode=dragSplit>=0?dockGeom.divider[dragSplit].node:-1;
         dragAxis=dragSplit>=0?dividers[dragSplit].axis:0;
         pressed = dragSplit >= 0 ? 3 : 1;
+        int target=paneAt(origin);
+        if(pressed==1&&target>=0&&!locked){mainClickMeter=meterList[target];mainMenuFocus=mainClickMeter;}
         SetCapture(h);
         return 0;
     }
@@ -668,8 +728,8 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             moveDivider(pos);
             return 0;
         }
-        if (pressed == 1 && (abs(pos.x - origin.x) > px(4) || abs(pos.y - origin.y) > px(4))) {
-            pressed = 2;
+        if (pressed == 1 && pointerDragged(pos)) {
+            pressed = 2;mainClickMeter=-1;
             dragSource = paneAt(origin);
             dragID=dragSource>=0?meterList[dragSource]:-1;
         }
@@ -693,30 +753,58 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_CANCELMODE:
     case WM_CAPTURECHANGED:
+        mainClickMeter=-1;
         dockCancelEdit();
         pressed=0;dragSplit=dragSource=dragTarget=-1;
         if(msg==WM_CANCELMODE&&GetCapture()==h)ReleaseCapture();
         return 0;
     case WM_LBUTTONUP: {
-        if(dragGesture&&pressed==2)previewDock((POINT){GET_X_LPARAM(lp),GET_Y_LPARAM(lp)});
-        if(dragGesture&&pressed==3)moveDivider((POINT){GET_X_LPARAM(lp),GET_Y_LPARAM(lp)});
+        POINT at={GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
+        int hit=paneAt(at);
+        // A press never opens a popup. A released click does, only if the
+        // same pane still owns the gesture and no drag threshold was crossed.
+        int click=pressed==1&&mainClickMeter>=0&&GetCapture()==h&&!pointerDragged(at)&&
+                  hit>=0&&meterList[hit]==mainClickMeter?mainClickMeter:-1;
+        if(dragGesture&&pressed==2)previewDock(at);
+        if(dragGesture&&pressed==3)moveDivider(at);
         if(dragGesture&&dragPlanValid)dockAccept(&dragPlan,pressed==2?dragID:-1);
         dockCancelEdit();
-        pressed=0;dragSource=dragTarget=dragSplit=-1;
+        mainClickMeter=-1;pressed=0;dragSource=dragTarget=dragSplit=-1;
         if(GetCapture()==h)ReleaseCapture();
+        if(click>=0&&!locked){ClientToScreen(h,&at);meterMenuAt(click,h,at,1);}
         return 0;
     }
     case WM_RBUTTONUP: {
-        int i = paneAt((POINT){GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});
-        if (i >= 0 && !locked) meterMenu(meterList[i], h);
+        POINT at={GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
+        ClientToScreen(h,&at);
+        contextMeterMenu(h,MAKELPARAM(at.x,at.y));
         return 0;
     }
     case WM_PAINT:
         repaint = 1;
         ValidateRect(h, NULL);
         return 0;
+    case WM_SYSKEYDOWN:
+        if((wp==VK_SPACE||wp==VK_F10)&&popupGestureActive())return 0;
+        break;
     case WM_KEYDOWN:
         if (!(lp & (1 << 30))) {
+            if(wp==VK_APPS||(wp==VK_F10&&GetKeyState(VK_SHIFT)<0)){
+                if(popupGestureActive())return 0;
+                mainKeyFocus=1;contextMeterMenu(h,MAKELPARAM(-1,-1));return 0;
+            }
+            if(keyboardTools&&(wp==VK_RETURN||wp==VK_LEFT||wp==VK_RIGHT||wp==VK_UP||wp==VK_DOWN)){
+                if(wp==VK_RETURN&&popupGestureActive())return 0;
+                mainKeyFocus=1;
+                if(wp==VK_RETURN){
+                    POINT at;int id=windowMenuAnchor(h,MAKELPARAM(-1,-1),&at);
+                    if(id>=0&&!locked)meterMenuAt(id,h,at,1);
+                } else {
+                    int i=0,id=focusMeterID();while(i<meterCount&&meterList[i]!=id)i++;
+                    mainMenuFocus=meterList[(i+meterCount+((wp==VK_LEFT||wp==VK_UP)?-1:1))%max(1,meterCount)];
+                }
+                repaint=1;return 0;
+            }
             if (wp == VK_SPACE) toggle(3);
             if (wp == 'P') toggle(2);
             if (wp == 'H') toggle(4);
@@ -726,11 +814,11 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (wp == 'D') setLock(!locked);
             if (wp >= '1' && wp < '1' + MODE_COUNT) shortcutMode(wp - '1');
             if (wp == VK_TAB) {
-                keyboardTools = !keyboardTools;
+                keyboardTools = !keyboardTools;mainKeyFocus=keyboardTools;
                 repaint = 1;
             }
             if (wp == VK_ESCAPE) {
-                dockCancelEdit();pressed=0;dragSplit=dragSource=dragTarget=-1;
+                dockCancelEdit();mainClickMeter=-1;mainKeyFocus=0;pressed=0;dragSplit=dragSource=dragTarget=-1;
                 if(GetCapture()==h)ReleaseCapture();
                 keyboardTools = snapGrid = 0;
                 repaint = 1;
@@ -1067,13 +1155,13 @@ void meter_draw(const double *db, size_t n, int fresh) {
         if (inspect) {
             double f = lo * pow(ratio, (mouse.x - l) / (double)width);
             if (f >= displayRate / 2. || (!paused && !rate))
-                sprintf(s, "Cursor   %.0f Hz    -- dB", f);
+                sprintf(s, "Cursor   %.0f Hz    -- dBFS", f);
             else
-                sprintf(s, "Cursor   %.0f Hz    %.1f dB", f, db[bin(f, n)]);
+                sprintf(s, "Cursor   %.0f Hz    %.1f dBFS", f, db[bin(f, n)]);
         } else if (active)
-            sprintf(s, "Peak   %.0f Hz    %.1f dB", topHz, topDb);
+            sprintf(s, "Peak   %.0f Hz    %.1f dBFS", topHz, topDb);
         else
-            strcpy(s, "Peak   -- Hz    -- dB");
+            strcpy(s, "Peak   -- Hz    -- dBFS");
     }
     if (opt.clear && !locked)
         box(meterCount > 1 ? 0 : l, t, meterCount > 1 ? w : width, height, RGB(1, 2, 3));
@@ -1181,7 +1269,14 @@ void meter_draw(const double *db, size_t n, int fresh) {
         }
     }
     int pointed = paneAt(mouse);
-    hoverMeter = pointed >= 0 ? meterList[pointed] : keyboardTools && meterCount ? meterList[0] : -1;
+    hoverMeter = keyboardTools&&mainKeyFocus?focusMeterID():pointed>=0?meterList[pointed]:keyboardTools&&meterCount?focusMeterID():-1;
+    if(keyboardTools&&mainKeyFocus&&!locked&&(unsigned)hoverMeter<MODE_COUNT){
+        DTRect p=dockGeom.pane[hoverMeter];
+        if(dt_valid_rect(p)){
+            box(p.l,p.t,dt_w(p),1,GREEN);box(p.l,p.b-1,dt_w(p),1,GREEN);
+            box(p.l,p.t,1,dt_h(p),GREEN);box(p.r-1,p.t,1,dt_h(p),GREEN);
+        }
+    }
     drawToolbar(w, h);
     RECT visible;
     if (GetClipBox(screen, &visible) != NULLREGION)

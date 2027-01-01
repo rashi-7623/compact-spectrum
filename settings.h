@@ -333,7 +333,14 @@ static void paintRow(Row row, int y, int idx) {
         segment(156, y, 312, "Rainbow  /  Levels  /  Long trace", 0);
         break;
     case ADVANCED:
-        segment(156, y, 312, advancedOpen[tune] ? "Hide timing controls" : "Show timing controls", 0);
+        segment(156, y, 312, advancedOpen[tune] ? "Hide details" : "Show details", 0);
+        // A visual disclosure uses the same whole row click and keyboard route.
+        { int x=pt(442),v=pt(y+15),d=pt(4);
+          POINT p[3]={{x-d,v+(advancedOpen[tune]?d:-d)},
+                      {x,v+(advancedOpen[tune]?-d:d)},
+                      {x+d,v+(advancedOpen[tune]?d:-d)}};
+          stroke(p,3,DIM,max(1,pt(1)));
+        }
         break;
     case PAINT: {
         char name[64];
@@ -404,9 +411,9 @@ static const char *panelHint(void) {
                                    "Follow the left and right channels over time.",
                                    "Read frequency vertically and time from left to right.",
                                    "Centered dots mean mono. Wider patterns mean more stereo.",
-                                   "Bars show average loudness. Thin lines mark peaks.",
+                                   "Bars show RMS level. Thin lines mark sample peak levels.",
                                    "See the shape of the signal over a few milliseconds.",
-                                   "A slower needle shows the average signal level.",
+                                   "Average-responding, sine-calibrated needle relative to 0 VU.",
                                    "Inspect a longer slice of the live signal, sample by sample."};
     if (tab == METERS && i < MODE_COUNT) {
         if (meterCount == 1 && showing(i))
@@ -416,15 +423,17 @@ static const char *panelHint(void) {
     if (tab == PRESETS && i == 1 && focused == 1) return presetHint;
     Row r = rowAt(i);
     if (!rowEnabled(r)) return disabledReason(r);
-    if (r.kind == ADVANCED) return "Timing and measurement windows. Display changes only.";
+    if (r.kind == ADVANCED) return "Show or hide timing and measurement details. Playback unchanged.";
     if (r.kind == MEDIA && keyboardFocus && i == focused)
         return removeSelected ? "Remove the background from this layout. The file stays on disk."
                : *background ? "Enter chooses a file. Press Right to select Remove."
                              : "Press Enter to choose a background picture or video.";
     if (r.kind == STREAM) return "Show two wide waveforms with a slim stereo meter between them.";
+    if(r.value==&opt.palette)return "Custom opens saved shared colors. Changes switch shared Spectrogram to Palette.";
+    if(r.kind==GRADIENT)return "Actual shared palette; local meter colors are unchanged.";
     if (r.kind == PAINT) {
-        if (emberMap(tune)) return "Ember map is active. Choosing a palette switches to the palette map.";
-        return "Use shared or a local palette; reverse flips this meter's ramp.";
+        if (emberMap(tune)) return "Shared colors switch to Palette map. Choose local Ember to keep Ember colors.";
+        return "Choose shared or local colors, or edit this meter's current gradient.";
     }
     if (r.value == &work.sensitivity)
         return "100% is calibrated dB. Higher values change bar travel, not timing.";
@@ -459,8 +468,8 @@ static const char *panelHint(void) {
             ? "Peak Hz: strongest FFT component; Tone: local brightness. Rainbow emphasizes bass in these two modes."
             : "Peak Hz: strongest FFT component, not always fundamental. Tone: fast local brightness.";
     if (r.value == &style.heatMap)
-        return work.paint[SPECTROGRAM].palette ? "Local palette overrides the map. Use shared, then choose Ember if wanted."
-                                             : "Ember uses its own ramp. Palette uses the shared colors.";
+        return work.paint[SPECTROGRAM].palette ? "Local palette wins. Choose Ember map to clear local colors."
+                                             : "Shared color changes select Palette map. Choose local Ember to keep its colors.";
     if (r.value == &dynamics.peakMs) return "Short windows let peak markers release sooner after a hit.";
     if (r.value == &dynamics.reactiveBars) return "Color the entire bar by its channel level as it changes.";
     if (r.value == &dynamics.riseMs) return "Shorter rise means faster movement. 0 ms is immediate.";
@@ -536,8 +545,8 @@ static const char *panelHint(void) {
                  {"Gain", "Brighten quiet details in the spectrogram."},
                  {"Projection", "Fan opens upward. XY plots left against right."},
                  {"Point size", "Larger dots are easier to see from a distance."},
-                 {"RMS window", "Longer averages make the volume bars steadier."},
-                 {"Minimum level", "Set the bottom of the volume bars."},
+                 {"RMS window", "Longer RMS windows steady the bars; playback is unchanged."},
+                 {"Minimum level", "Set the lower displayed level, in dBFS."},
                  {"Style", "Choose continuous bars or separate segments."},
                  {"Time span", "Show more milliseconds to see more cycles."},
                  {"Trigger", "Rising edge steadies repeating tones. Free run scrolls."},
@@ -650,11 +659,13 @@ static Row primaryMeterRow(int id) {
     static const int index[MODE_COUNT] = {1, 1, 3, 2, 0, 1, 0, 0};
     return meterRows[id][index[id]];
 }
-// Native string menus keep their OS focus, keyboard, and check marks. A
-// framed bitmap adds the exact palette without changing the system theme.
-static HBITMAP menuRamp(int meter, Paint paint) {
-    int width = max(30, (int)round(dpi * 38)), height = max(12, (int)round(dpi * 14));
-    int edge = max(1, (int)round(dpi)), inside = width - edge * 2;
+#include "menu_style.h"
+// Keep native item strings and exact palette bitmaps. Only the visible face
+// is owner-drawn, using this application's theme and OS high contrast.
+static HBITMAP makeMenuRamp(int meter, Paint paint,int current) {
+    double f=menuScale();
+    int width = max(30, (int)round(f * 48)), height = max(12, (int)round(f * 14));
+    int edge = max(1, (int)round(f)), inside = width - edge * 2;
     BITMAPINFO info = {0};
     info.bmiHeader = (BITMAPINFOHEADER){sizeof(BITMAPINFOHEADER), width, -height, 1, 32, BI_RGB};
     uint32_t *pixels = NULL;
@@ -665,18 +676,24 @@ static HBITMAP menuRamp(int meter, Paint paint) {
     }
     for (int x = 0; x < width; x++) {
         uint32_t c = x < edge || x >= width - edge ? pixelValue(rampFrame())
-            : pixelValue(gradientSwatch(meter, paint, (x - edge) / (double)(inside - 1)));
+            : pixelValue(current?displayedRamp(meter,(x-edge)/(double)(inside-1)):
+                         gradientSwatch(meter, paint, (x - edge) / (double)(inside - 1)));
         for (int y = 0; y < height; y++)
             pixels[y * width + x] = 0xff000000 |
                 (y < edge || y >= height - edge ? pixelValue(rampFrame()) : c);
     }
     return bitmap;
 }
-static void attachMenuRamp(HMENU menu, int meter, Paint paint) {
-    HBITMAP bitmap = menuRamp(meter, paint);
+static HBITMAP menuRamp(int meter,Paint paint){return makeMenuRamp(meter,paint,0);}
+static void attachMenuBitmap(HMENU menu,HBITMAP bitmap) {
     if (!bitmap) return;
     MENUITEMINFOA info = {.cbSize = sizeof info, .fMask = MIIM_BITMAP, .hbmpItem = bitmap};
     if (!SetMenuItemInfoA(menu, GetMenuItemCount(menu) - 1, TRUE, &info)) DeleteObject(bitmap);
+}
+static void attachMenuRamp(HMENU menu,int meter,Paint paint){attachMenuBitmap(menu,menuRamp(meter,paint));}
+static void attachCurrentRamp(HMENU menu,int meter){
+    Paint p=meter==MODE_COUNT?(Paint){SHARED}:work.paint[meter];
+    attachMenuBitmap(menu,makeMenuRamp(meter,p,1));
 }
 static void releaseMenuRamps(HMENU menu) {
     for (int i = 0; i < GetMenuItemCount(menu); i++) {
@@ -688,6 +705,7 @@ static void releaseMenuRamps(HMENU menu) {
     }
 }
 static void destroyMeterMenu(HMENU menu) {
+    releaseNativeStyle(menu);
     releaseMenuRamps(menu);
     DestroyMenu(menu);
 }
@@ -704,20 +722,42 @@ static HMENU createPaintMenu(int id) {
             attachMenuRamp(menu, id, preview);
         }
     }
-    // The editor owns orientation and color changes; never toggle from this menu.
-    HMENU custom = CreatePopupMenu();
-    int direction = emberMap(id) ? 0 : p->reverse ^ (p->palette == SHARED ? gradientGlobalReverse() : 0);
-    AppendMenuA(custom, MF_STRING, 30, direction ? "Start (right)..." : "Start...");
-    AppendMenuA(custom, MF_STRING, 31, "Stops...");
-    AppendMenuA(custom, MF_STRING, 32, direction ? "End (left)..." : "End...");
-    AppendMenuA(menu, MF_POPUP | (p->palette == CUSTOM ? MF_CHECKED : 0), (UINT_PTR)custom, "Edit gradient");
-    if (p->palette == CUSTOM) attachMenuRamp(menu, id, *p);
+    // One step straight into the full editor of the current meter ramp.
+    AppendMenuA(menu,MF_STRING|(p->palette==CUSTOM?MF_CHECKED:0),31,"&Edit gradient...");
+    attachCurrentRamp(menu,id);
     if (id == WAVEFORM) {
         AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
         if (AppendMenuA(menu, MF_STRING, 3, "Rainbow by tone")) attachMenuRamp(menu, id, (Paint){RAINBOW, 1});
         if (AppendMenuA(menu, MF_STRING, 4, "White bass / violet highs")) attachMenuRamp(menu, id, (Paint){FROST});
     }
+    styleNativeMenu(menu);
     return menu;
+}
+static HMENU createVisibilityMenu(void) {
+    HMENU menu=CreatePopupMenu();
+    static const char *names[MODE_COUNT]={"Spec&trum","&Waveform","Spectro&gram","&Stereo scope",
+        "&RMS && Peak","&Oscilloscope","&VU meter","&Long trace"};
+    for(int id=0;id<MODE_COUNT;id++){
+        int on=showing(id);
+        AppendMenuA(menu,MF_STRING|(on?MF_CHECKED:0)|((dockOpaque||(on&&meterCount==1))?MF_GRAYED:0),
+                    MENU_METERS+id,names[id]);
+    }
+    styleNativeMenu(menu);return menu;
+}
+static HMENU createQuickMenu(int id) {
+    if((unsigned)id>=MODE_COUNT)return NULL;
+    // Show all eight checkable meters directly, not a second settings page.
+    HMENU menu=createVisibilityMenu();
+    AppendMenuA(menu,MF_SEPARATOR,0,NULL);
+    char label[96],palette[48];paletteLabel(id,palette,sizeof palette);
+    snprintf(label,sizeof label,"%s palette: %s",id==LEVELS?"RMS && Peak":modes[id],palette);
+    AppendMenuA(menu,MF_POPUP,(UINT_PTR)createPaintMenu(id),label);attachCurrentRamp(menu,id);
+    AppendMenuA(menu,MF_STRING,31,"&Edit gradient...");attachCurrentRamp(menu,id);
+    AppendMenuA(menu,MF_SEPARATOR,0,NULL);
+    AppendMenuA(menu,MF_STRING,MENU_APPEARANCE,"&Appearance...");
+    AppendMenuA(menu,MF_STRING,MENU_BACKGROUND,"&Background...");
+    AppendMenuA(menu,MF_STRING,MENU_THEME,opt.light?"Use &dark theme":"Use &light theme");
+    styleNativeMenu(menu);return menu;
 }
 static HMENU createMeterMenu(int id) {
     if ((unsigned)id >= MODE_COUNT) return NULL;
@@ -735,11 +775,16 @@ static HMENU createMeterMenu(int id) {
     paletteLabel(id, palette, sizeof palette);
     snprintf(title, sizeof title, "Palette: %s", palette);
     AppendMenuA(menu, MF_POPUP, (UINT_PTR)createPaintMenu(id), title);
+    attachCurrentRamp(menu,id);
+    AppendMenuA(menu,MF_STRING,31,"&Edit gradient...");
+    attachCurrentRamp(menu,id);
     if (id == LEVELS) AppendMenuA(menu, MF_STRING, 5, "Fast response (timing only)");
     AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
     AppendMenuA(menu, MF_STRING, 9, "Pane layout / sizes...");
     AppendMenuA(menu, MF_STRING, 6, "Reset all pane sizes");
-    if (meterCount > 1 && showing(id)) AppendMenuA(menu, MF_STRING, 7, "Hide meter");
+    if (meterCount > 1 && showing(id)) AppendMenuA(menu, MF_STRING|(dockOpaque?MF_GRAYED:0), 7, "Hide meter");
+    AppendMenuA(menu,MF_POPUP,(UINT_PTR)createVisibilityMenu(),"&Meters");
+    styleNativeMenu(menu);
     return menu;
 }
 static void focusSetting(const int *value, int kind) {
@@ -757,6 +802,16 @@ static void focusSetting(const int *value, int kind) {
 }
 static int applyMeterMenu(int id, int cmd) {
     if ((unsigned)id >= MODE_COUNT) return 0;
+    if(cmd>=MENU_METERS&&cmd<MENU_METERS+MODE_COUNT){
+        int target=cmd-MENU_METERS;
+        if(dockOpaque||(showing(target)&&meterCount==1))return 0;
+        int was=showing(target);flipMeter(target);
+        if(was==showing(target))return 0;
+        if(panel)InvalidateRect(panel,NULL,FALSE);
+        return 1;
+    }
+    if(cmd==MENU_THEME){if(picking)return 0;opt.light=!opt.light;appearance();changed();if(panel)InvalidateRect(panel,NULL,FALSE);return 1;}
+    if(cmd==7&&(dockOpaque||meterCount<=1||!showing(id)))return 0;
     if (picking && ((cmd >= 10 && cmd < 10 + INK) || cmd == 3 || cmd == 4)) return 0;
     if (cmd >= 10 && cmd < 10 + INK) gradientSelect(id, cmd - 10, 0);
     else if ((cmd == 3 || cmd == 4) && id == WAVEFORM) {
@@ -771,37 +826,57 @@ static int applyMeterMenu(int id, int cmd) {
     if (panel) InvalidateRect(panel, NULL, FALSE);
     return 1;
 }
-static void meterMenu(int id, HWND owner) {
-    if ((unsigned)id >= MODE_COUNT) return;
-    // The settings palette row opens the colors directly; the plot menu offers
-    // the same actions plus immediate navigation to the relevant control.
-    HMENU menu = owner == panel ? createPaintMenu(id) : createMeterMenu(id);
-    if (!menu) return;
-    POINT at;
-    GetCursorPos(&at);
-    if (owner == panel && keyboardFocus) {
-        at = (POINT){pt(RAIL + 260), pt(rowY(max(0, focused)) + 15)};
-        ClientToScreen(panel, &at);
-    }
-    int cmd = modalPopup(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, at.x, at.y, 0, owner, NULL);
+static int menuOpenDepth;
+static void meterMenuAt(int id,HWND owner,POINT at,int type) {
+    if((unsigned)id>=MODE_COUNT||!owner||menuOpenDepth||popupGestureActive())return;
+    UINT dd=GetDpiForWindow(owner);activeMenuScale=dd?dd/96.:dpi;
+    MONITORINFO mi={sizeof mi};
+    activeMenuLimit=GetMonitorInfoW(MonitorFromPoint(at,MONITOR_DEFAULTTONEAREST),&mi)?
+                    mi.rcWork.right-mi.rcWork.left:0;
+    HMENU menu=type==2?createPaintMenu(id):type==1?createQuickMenu(id):createMeterMenu(id);
+    activeMenuScale=0;activeMenuLimit=0;
+    if(!menu)return;
+    HWND prior=GetFocus();int priorKey=mainKeyFocus;
+    ++menuOpenDepth;
+    if(flowRecords)flowEvent("menu_show",(ULONG_PTR)owner,(ULONG_PTR)menu,id,type);
+    int cmd=modalPopup(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON|TPM_WORKAREA,at.x,at.y,0,owner,NULL);
+    --menuOpenDepth;
     destroyMeterMenu(menu);
-    if (!cmd) return;
-    if (cmd == 1 || cmd == 8 || cmd == 9 || (cmd >= 30 && cmd <= 32)) {
-        if (!panel || !IsWindowVisible(panel)) openPanel();
-        if (!panel) return;
+    if(owner==window&&GetForegroundWindow()==owner)mainKeyFocus=priorKey;
+    if(!cmd){
+        // The native loop restores focus. Do not steal focus from another
+        // application when the user dismisses a popup by clicking outside.
+        if(GetForegroundWindow()==owner&&prior&&IsWindow(prior))SetFocus(prior);
+        repaint=1;
+        return;
+    }
+    if(cmd==1||cmd==8||cmd==9||cmd==MENU_APPEARANCE||cmd==MENU_BACKGROUND||(cmd>=30&&cmd<=32)){
+        if(!panel||!IsWindowVisible(panel))openPanel();
+        if(!panel)return;
         SetForegroundWindow(panel);
-        if (picking) return;
-        if (cmd == 9) {
-            openPage(LAYOUT, id);
-            focusSetting(NULL, EQUALIZE);
+        if(picking)return;
+        if(cmd==MENU_APPEARANCE||cmd==MENU_BACKGROUND){
+            openPage(COLORS,id);
+            if(cmd==MENU_BACKGROUND)focusSetting(NULL,MEDIA);
+        } else if(cmd==9){
+            openPage(LAYOUT,id);focusSetting(NULL,EQUALIZE);
         } else {
-            openPage(TUNE, id);
-            if (cmd == 8) focusSetting(primaryMeterRow(id).value, VALUE);
-            if (cmd >= 30) pickerBegin(id, cmd - 30);
+            openPage(TUNE,id);
+            if(cmd==8)focusSetting(primaryMeterRow(id).value,VALUE);
+            if(cmd>=30&&cmd<=32)pickerBegin(id,cmd-30);
         }
         return;
     }
-    applyMeterMenu(id, cmd);
+    applyMeterMenu(id,cmd);
+    repaint=1;
+}
+static void meterMenu(int id,HWND owner) {
+    POINT at;GetCursorPos(&at);
+    if(owner==panel&&keyboardFocus){
+        at=(POINT){pt(RAIL+260),pt(rowY(max(0,focused))+15)};
+        ClientToScreen(panel,&at);
+    }
+    meterMenuAt(id,owner,at,owner==panel?2:0);
 }
 static int scrollbarAt(int x, int y) {
     return !picking && x >= 470 && y >= listTop() && y < listBottom() && scrollMax();
@@ -1174,6 +1249,17 @@ static LRESULT CALLBACK panelProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         FLOW("settings_input", m, wp);
     if (moveEvent(h, m, wp, lp)) return 0;
     switch (m) {
+    case WM_MEASUREITEM: if(routeMenuMeasure(h,(MEASUREITEMSTRUCT*)lp))return TRUE;break;
+    case WM_DRAWITEM: if(routeMenuDraw(h,(DRAWITEMSTRUCT*)lp))return TRUE;break;
+    case WM_MENUCHAR: if(menuSkin((HMENU)lp))return nativeMenuChar((HMENU)lp,LOWORD(wp));break;
+    case WM_CONTEXTMENU:
+        if(popupGestureActive())return 0;
+        if(!picking&&tab==TUNE){
+            POINT at={GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
+            if(at.x==-1&&at.y==-1){at=(POINT){pt(RAIL+260),pt(rowY(max(0,focused))+15)};ClientToScreen(h,&at);}
+            meterMenuAt(tune,h,at,2);return 0;
+        }
+        break;
     case WM_DPICHANGED:
         if (input) {
             finishEdit(1);
@@ -1274,12 +1360,14 @@ static LRESULT CALLBACK panelProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         drag = -1;
         ReleaseCapture();
         return 0;
+    case WM_CANCELMODE:
     case WM_CAPTURECHANGED:
         scrollDrag = -1;
-        if (picking) pickerRelease();
+        if (picking) pickerCancelDrag();
         drag = -1;
         return 0;
     case WM_KEYDOWN:
+        if((wp==VK_APPS||(wp==VK_F10&&GetKeyState(VK_SHIFT)<0))&&popupGestureActive())return 0;
         keyboardFocus = 1;
         hoveredRow = -1;
         if (picking) {
@@ -1290,6 +1378,9 @@ static LRESULT CALLBACK panelProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             }
             pickerKey((int)wp);
             return 0;
+        }
+        if(tab==TUNE&&(wp==VK_APPS||(wp==VK_F10&&GetKeyState(VK_SHIFT)<0))){
+            SendMessageW(h,WM_CONTEXTMENU,(WPARAM)h,MAKELPARAM(-1,-1));return 0;
         }
         if (wp >= '1' && wp < '1' + MODE_COUNT) {
             if (tab == TUNE) openPage(TUNE, wp - '1');

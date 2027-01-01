@@ -600,10 +600,11 @@ static void settingsContinuity(void) {
     panelScale=1;panelHeight=570;tab=METERS;focused=hoveredRow=-1;scrollY=0;
 }
 static int menuBitmapMatches(HMENU menu, UINT id, Paint selected) {
-    MENUITEMINFOA info={.cbSize=sizeof info,.fMask=MIIM_BITMAP};
+    MENUITEMINFOA info={.cbSize=sizeof info,.fMask=MIIM_BITMAP|MIIM_DATA|MIIM_FTYPE};
     DIBSECTION dib={0};
-    if(!GetMenuItemInfoA(menu,id,FALSE,&info)||!info.hbmpItem||
-       GetObject(info.hbmpItem,sizeof dib,&dib)!=sizeof dib||!dib.dsBm.bmBits)return 0;
+    if(!GetMenuItemInfoA(menu,id,FALSE,&info)||info.hbmpItem||!(info.fType&MFT_OWNERDRAW))return 0;
+    MenuItemVisual *v=visualItem(info.dwItemData);
+    if(!v||!v->ramp||GetObject(v->ramp,sizeof dib,&dib)!=sizeof dib||!dib.dsBm.bmBits)return 0;
     int stride=dib.dsBm.bmWidthBytes/4,w=dib.dsBm.bmWidth,h=dib.dsBm.bmHeight;
     int edge=max(1,(int)round(dpi)),count=w-2*edge;
     const uint32_t *pixels=dib.dsBm.bmBits;
@@ -824,8 +825,9 @@ static void paletteSamples(void) {
     picker.typing=0;pickerUpdatePosition();
     pickerFlip();
     int dragX=18+(int)round(449*.75);
-    pickerClick(pickerX(ix),94);pickerMove(dragX,94);pickerRelease();
-    int wanted=1000-(int)round((dragX-18)*1000./449);
+    int startX=pickerX(ix),startPos=pickerPosition(ix);
+    pickerClick(startX,94);pickerMove(dragX,94);pickerRelease();
+    int wanted=1000-(startPos+(int)round((dragX-startX)*1000./449));
     printf("Reverse drag pixel %d yields canonical %d, expected %d\n",dragX,gradientDraft.value.stop[ix].pos,wanted);
     input&=gradientDraft.value.stop[ix].pos==wanted;
     pickerKey(VK_DELETE);

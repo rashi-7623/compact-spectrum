@@ -2,6 +2,8 @@
 static int picking;
 static struct {
     int meter, index, drag, typing, selectAll, fixedEmber, originalLight;
+    int stopPressX,stopPressY,stopOrigin,stopMoving;
+    CsgDraft stopBefore;
     CsgLegacyKey originalKey, originalGlobal;
     double hue, saturation, value;
     char hex[7], percent[12];
@@ -39,7 +41,7 @@ static void pickerBegin(int meter, int index) {
     picker.meter = meter;
     pickerScroll = 0;
     entrance = (Motion){0, 1, clockMs(), &entrance};
-    picker.drag = picker.typing = 0;
+    picker.drag = picker.typing = picker.stopMoving = 0;
     picker.hint = gradientOpaque ? "Stored gradient unavailable; Apply blocked." : NULL;
     picker.fixedEmber = meter == SPECTROGRAM && !style.heatMap && work.paint[meter].palette == SHARED;
     picker.originalKey = gradientLiveKey(meter);
@@ -58,8 +60,24 @@ static void pickerBegin(int meter, int index) {
 }
 static void pickerOpen(int index) { pickerBegin(CSG_GLOBAL, index); }
 static void pickerRelease(void) {
-    picker.drag = 0;
+    picker.drag = picker.stopMoving = 0;
     if (GetCapture() == panel) ReleaseCapture();
+}
+static void pickerCancelDrag(void) {
+    if(picker.drag==3&&picker.stopMoving){
+        gradientDraft=picker.stopBefore;
+        pickerSelect(picker.index);
+        pickerMark();
+    }
+    pickerRelease();
+}
+static int pickerDragThreshold(int x,int y) {
+    UINT dots=panel?GetDpiForWindow(panel):96;
+    if(!dots)dots=96;
+    int dx=max(1,GetSystemMetricsForDpi(SM_CXDRAG,dots));
+    int dy=max(1,GetSystemMetricsForDpi(SM_CYDRAG,dots));
+    return fabs((x-picker.stopPressX)*panelScale)>=dx||
+           fabs((y-picker.stopPressY)*panelScale)>=dy;
 }
 static COLORREF pickerRampColor(double t) {
     static uint32_t lut[CSG_LUT];
@@ -269,7 +287,7 @@ static void paintPicker(void) {
     }
     box(pt(18),pt(440),pt(450),1,surfaceColor);
     const char *hint=picker.hint?picker.hint:gradientOpaque?"Stored format unavailable; Apply blocked":
-        picker.typing?"Enter: confirm field   Esc: cancel":picker.meter==CSG_GLOBAL?"Preview: all shared meters":
+        picker.typing?"Enter: confirm field   Esc: cancel":picker.meter==CSG_GLOBAL?"Shared custom: previews all shared meters":
         picker.fixedEmber?"Apply uses Ember / Custom":gradientDraft.value.count==CSG_MAX?"Maximum 16 stops":
         "Tab: stop   R: reverse";
     // Keep errors and context readable above the two actions, even when long.
@@ -312,7 +330,12 @@ static void pickerMove(int x,int y) {
     if(!picker.drag)return;
     double t=clamp(x-18,0,449)/449.;
     if(picker.drag==3){
-        if(csg_drag(&gradientDraft,picker.index,(int)round(t*1000))){pickerUpdatePosition();pickerMark();}
+        if(!picker.stopMoving&&!pickerDragThreshold(x,y))return;
+        picker.stopMoving=1;
+        // Relative movement preserves the precise saved stop and the offset
+        // inside its handle, including a round trip to the press coordinate.
+        int position=picker.stopOrigin+(int)round((x-picker.stopPressX)*1000./449);
+        if(csg_drag(&gradientDraft,picker.index,position)){pickerUpdatePosition();pickerMark();}
         return;
     }
     if(picker.drag==1){picker.saturation=t;picker.value=1-clamp(y-158,0,129)/129.;}
@@ -335,7 +358,11 @@ static void pickerClick(int x,int y) {
             if(abs(pickerX(i)-x)<abs(pickerX(best)-x))best=i;
         if(abs(pickerX(best)-x)<=13){
             pickerSelect(best);
-            if(pickerInterior()){picker.drag=3;SetCapture(panel);}
+            if(pickerInterior()){
+                picker.drag=3;picker.stopMoving=0;
+                picker.stopPressX=x;picker.stopPressY=y;picker.stopOrigin=pickerPosition(best);
+                picker.stopBefore=gradientDraft;SetCapture(panel);
+            }
         }
         return;
     }
