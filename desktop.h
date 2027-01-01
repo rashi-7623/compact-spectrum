@@ -18,10 +18,7 @@ static void trayAdd(void) {
     Shell_NotifyIconW(NIM_ADD, &tray);
 }
 static void changeMode(int m) {
-    for (int i = 0; i < MAX_PANES - 1; i++)
-        if (*extraSlot(i) == m + 1) *extraSlot(i) = mode + 1;
-    mode = m;
-    if (m == LEVELS) opt.meters = 1;
+    dockReplacePrimary(m);
     paused = 0;
     wasSilent = 0;
     resetGraph = 1;

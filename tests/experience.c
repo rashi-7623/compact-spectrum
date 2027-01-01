@@ -171,7 +171,8 @@ static void compactLayout(int width, double factor) {
                 break;
             }
             // Sample the right bar outside both button groups.
-            int x = px(width == 265 ? 166 : 600);
+            RECT bars = nativePlotRect(0,w);
+            int x = bars.left + (bars.right-bars.left)*3/4;
             for (int y = 0; y < panes[0].bottom; y++)
                 heights[on] += (plot.data[y * plot.stride + x] & 0xffffff) == pixelValue(WHITE);
         }
@@ -998,8 +999,8 @@ static void denseLayout(int shape, int count, int logicalH, double factor) {
     }
     meterCount = count;
     for (int j = 0; j < count; j++) meterList[j] = j;
-    commitOrder();
     layout = (Arrangement){.shape = shape};
+    commitOrder();
     modalFrame = 1;
     keyboardTools = showHandle = locked = 0;
     denseSignal();
@@ -1062,8 +1063,10 @@ static void denseLayout(int shape, int count, int logicalH, double factor) {
             resetGraph = repaint = 1;
             meter_draw(denseDb, 4096, 1);
             GdiFlush();
+            RECT area = nativePlotRect(0,w);
+            int x = area.left+(area.right-area.left)*3/4;
             for (int y = 0; y < panes[0].bottom; y++)
-                bars[on] += (plot.data[(size_t)y * w + px(430)] & 0xffffff) == pixelValue(WHITE);
+                bars[on] += (plot.data[(size_t)y * w + x] & 0xffffff) == pixelValue(WHITE);
             for (int j = 0; j < count; j++) all[on] += visibleSignal(panes[j], w, on) > 0;
         }
         printf("  dense reordered levels: lit heights %d/%d px, signals %d/%d\n",

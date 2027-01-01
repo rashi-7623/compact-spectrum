@@ -37,6 +37,7 @@ static void refresh(void) {
 }
 static void setValue(Row r, int v) {
     if (!r.value || !rowEnabled(r)) return;
+    if(r.value==&layout.shape){setDockShape(clamp(v,r.min,r.max));refresh();return;}
     *r.value = clamp(v, r.min, r.max);
     if (r.value == &display.waveLinear || r.value == &display.live) {
         measureSheet();
@@ -379,13 +380,14 @@ static void paintRow(Row row, int y, int idx) {
 static const char *panelHint(void) {
     int i = hoveredRow >= 0 ? hoveredRow : focused;
     static const char *overview[] = {"Open a meter to tune it. Use the switch to show or hide it.",
-                                     "Drag graphs to swap them. Drag a divider to resize.",
+                                     "Drag a graph to an edge to dock, or its center to swap.",
                                      "Live adjusts every meter. The playback level stays unchanged.",
                                      "Choose a palette or use Edit to create your own.",
                                      "Choose a monitor and snap position, or use Free to move it.",
                                      "Save a layout and its meter settings in one of twelve slots.",
                                      "Point to a control for help."};
     if (editing >= 0) return "Enter applies; Esc or scrolling cancels the edit.";
+    if(dockOpaque&&(tab==METERS||tab==LAYOUT))return "Stored layout is unsupported; layout edits are disabled.";
     if (i < 0 || i >= rowCount()) {
         if (tab == METERS) {
             static char status[100];
@@ -442,8 +444,8 @@ static const char *panelHint(void) {
     if (r.value == &work.traceChannel) return "Both keeps stereo peaks. Mix averages left and right.";
     if (r.value == &work.traceGain) return "Raise gain to make the trace taller without changing volume.";
     if (r.value == &work.traceFill) return "Fill the space between the trace and the center line.";
-    if (r.kind == EQUALIZE) return "Drag dividers to resize. Reset all pane sizes here.";
-    if (r.value == &layout.shape) return "Drag a graph to swap it. Drag its edge to resize it.";
+    if (r.kind == EQUALIZE) return "Drag dividers to resize. Equalize the visible panes here.";
+    if (r.value == &layout.shape) return "Layout presets. Dock at edges; center swaps. Esc cancels.";
     if (r.value == &opt.grid) return "Show reference lines on all graphs that support them.";
     if (r.value == &opt.labels)
         return "Axes on hover. RMS & Peak needs no hover: tall L/R, tall and wide measured dBFS.";
@@ -610,7 +612,8 @@ static void scene(int id) {
     gradientClearAll();
     opt.meters = 0;
     layout = (Arrangement){0};
-    changeMode(SPECTRUM);
+    mode=SPECTRUM;
+    dropLegacyDock();dockPersist=!dockOpaque;
     resetMeter();
     opt.grid = id != 2;
     mapPalette(defaults.palette);
@@ -635,6 +638,7 @@ static void scene(int id) {
         options.smooth = 90;
         style.desktopOpacity = 48;
     }
+    dropLegacyDock();dockPersist=!dockOpaque;
     appearance();
     refresh();
 }
@@ -872,6 +876,7 @@ static void panelClick(int x, int y) {
             dock.depth = 180;
             mode = SCOPE;
             layout = (Arrangement){0};
+            dropLegacyDock();dockPersist=!dockOpaque;
             work = INITIAL_WORKSPACE;
             gradientClearAll();
             opt = defaults;
@@ -936,6 +941,7 @@ static void panelClick(int x, int y) {
         options.extra[1] = LONG_TRACE + 1;
         opt.meters = 1;
         layout = (Arrangement){.shape = ACROSS, .horizontal = {477, 523}};
+        dropLegacyDock();dockPersist=!dockOpaque;
         work.tail[0] = work.tail[1] = 0;
         gradientClear(WAVEFORM);
         gradientClear(LONG_TRACE);

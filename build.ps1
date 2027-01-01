@@ -19,6 +19,10 @@ if ($Test) {
     if($LASTEXITCODE){exit $LASTEXITCODE}
     & ./native/core.exe
     if($LASTEXITCODE){exit $LASTEXITCODE}
+    clang -std=c11 -O2 -Wall -Wextra -Werror tests/test_dock_visible.c -o native/dock-tests.exe
+    if($LASTEXITCODE){exit $LASTEXITCODE}
+    & ./native/dock-tests.exe
+    if($LASTEXITCODE){exit $LASTEXITCODE}
     blood test
     if($LASTEXITCODE){exit $LASTEXITCODE}
 }

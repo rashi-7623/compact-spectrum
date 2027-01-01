@@ -231,7 +231,13 @@ static void drawLevels(int l, int t, int w, int h, uint32_t grid, const double *
     // One narrow pair of meters. Heights are measured in dB relative to full scale.
     int step = style.rmsStyle ? 1 : max(3, px(4));
     int labels = opt.labels && h >= px(148) && w >= px(28);
+#ifdef COMPACT_NATIVE_DOCK
+    // The 128px dock plot cap leaves enough room for two 11px axis strings.
+    // Keep calibrated readings when they fit inside the capped pair.
+    int values = labels && w >= px(122);
+#else
     int values = labels && w >= px(160);
+#endif
     int height = max(1, h - (labels ? px(16) : 0));
     int bar = max(1, w / 2 - max(2, w / 12));
     for (int c = 0; c < 2; c++) {

@@ -5,8 +5,7 @@ static void toolStripGeometry(int w) {
     narrowStrip = w < px(320);
     // In small grids the first vertical boundary must have a real gap in
     // the hover strip. Keep its left edge clear for a first-pane body too.
-    splitTools = narrowStrip && layout.shape == TILES && meterCount >= 5 &&
-                 panes[0].bottom > 0 && panes[0].bottom <= px(40);
+    splitTools = splitToolbarFor(w);
 }
 static int toolAt(int i) { return narrowStrip && i == 4 ? QUICK_SNAP : tools[i]; }
 static int toolLeft(int i, int w) {
@@ -17,19 +16,23 @@ static int toolRight(int i, int w) {
     if (!splitTools) return px(37 + i * 30);
     return i < 4 ? px(15 + (i + 1) * 28) : w - px(93);
 }
-static int action(int x, int y, int w) {
-    if (locked) return -1;
-    if (snapGrid && x >= px(8) && x < px(140) && y >= px(6) && y < px(96)) {
-        int col = min(2, (x - px(8)) * 3 / px(132));
-        int row = min(2, (y - px(6)) * 3 / px(90));
-        return QUICK_ZONE + row * 3 + col;
-    }
+static int toolbarAction(int x,int y,int w) {
     if (y < px(5) || y >= px(37)) return -1;
     if (x >= w - px(93)) return x > w - px(35) ? 0 : x > w - px(64) ? QUICK_MAX : 1;
     toolStripGeometry(w);
     for (int i = 0; i < (narrowStrip ? 5 : 7); i++)
         if (x >= toolLeft(i, w) && x < toolRight(i, w)) return toolAt(i);
     return -1;
+}
+static int action(int x,int y,int w) {
+    if(locked)return -1;
+    if(dockChromeCompact&&!keyboardTools)
+        return PtInRect(&dockReveal,(POINT){x,y})?QUICK_CONTROLS:-1;
+    if(snapGrid&&x>=px(8)&&x<px(140)&&y>=px(6)&&y<px(96)){
+        int col=min(2,(x-px(8))*3/px(132)),row=min(2,(y-px(6))*3/px(90));
+        return QUICK_ZONE+row*3+col;
+    }
+    return toolbarAction(x,y,w);
 }
 // The same miniature monitor represents a target in both windows.
 static void zoneIcon(int x, int y, int j, int u, COLORREF ink) {
@@ -216,6 +219,22 @@ static void overlay(UiLayer *layer, int w, int h, int corner) {
 static void drawToolbar(int w, int h) {
     if (locked) return;
     if (!expanded && !showHandle) return;
+    if(dockChromeCompact&&!keyboardTools){
+        if(pressed)return;
+        RECT r=dockReveal,g=dockGrip;
+        if(!IsRectEmpty(&r)){
+            pill(r.left,r.top,r.right-r.left,r.bottom-r.top,BG);
+            centeredText((r.left+r.right)/2,(r.top+r.bottom)/2,axis,WHITE,
+                         r.right-r.left>=px(52)?"Controls":"Tab",TA_CENTER);
+        }
+        if(!IsRectEmpty(&g)){
+            int x=(g.left+g.right)/2,y=(g.top+g.bottom)/2;
+            pill(g.left,g.top,g.right-g.left,g.bottom-g.top,BG);
+            box(x-px(5),y-px(2),px(10),max(1,px(1)),DIM);
+            box(x-px(5),y+px(2),px(10),max(1,px(1)),DIM);
+        }
+        return;
+    }
     toolStripGeometry(w);
     overlay(&barLayer, w, h, 0);
     overlay(&cornerLayer, w, h, 1);

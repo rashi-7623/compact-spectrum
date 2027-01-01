@@ -84,7 +84,7 @@ static int meterList[MAX_PANES], meterCount;
 static int *extraSlot(int n) {
     return n < 3 ? &options.extra[n] : n < 5 ? &layout.tail[n - 3] : &work.tail[n - 5];
 }
-static void equalize(void) {
+static void legacyEqualize(void) {
     work.rail = work.column = work.row = 0;
     memset(work.horizontal, 0, sizeof work.horizontal);
     memset(work.vertical, 0, sizeof work.vertical);
@@ -136,6 +136,8 @@ static void commitOrder(void) {
     for (int i = 1; i < MAX_PANES; i++)
         *extraSlot(i - 1) = i < meterCount ? meterList[i] + 1 : 0;
 }
+#ifndef COMPACT_NATIVE_DOCK
+static void equalize(void) { legacyEqualize(); }
 static void flipMeter(int id) {
     selectMeters();
     if (showing(id)) {
@@ -149,6 +151,10 @@ static void flipMeter(int id) {
     equalize();
     commitOrder();
 }
+#else
+static void equalize(void);
+static void flipMeter(int id);
+#endif
 static int validOptions(Options v) {
     for (int i = 0; i < 3; i++)
         if ((unsigned)v.extra[i] > MODE_COUNT) return 0;

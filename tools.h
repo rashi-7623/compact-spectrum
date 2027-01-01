@@ -65,7 +65,13 @@ static void preset(int save) {
     static CsgBank slotGradients;
     memset(&slotGradients, 0, sizeof slotGradients);
     int gradientStatus = readGradientRecord(ini, L"PresetGradients1", slots[slot], &slotGradients);
+    DTVState slotTree;
+    int treeStatus=readDockRecord(ini,L"PresetTrees2",slots[slot],&slotTree);
     if (save) {
+        if(treeStatus<0||dockOpaque){
+            modalMessageBox(panel,L"Unsupported layout data was kept. Preset not replaced.",L"Compact Spectrum",MB_ICONWARNING);
+            return;
+        }
         if (gradientStatus < 0) {
             modalMessageBox(panel, L"Preset has unsupported gradient data. It was not replaced.",
                             L"Compact Spectrum", MB_ICONWARNING);
@@ -75,6 +81,9 @@ static void preset(int save) {
                                  MB_YESNO | MB_DEFBUTTON2) != IDYES)
             return;
         migrateWorkspaceInk(&work);
+        DTRect area=dockArea();
+        if(!ensureDock(area))return;
+        slotTree=dockTree;
         p.settings = opt;
         p.settings.peak = hold;
         p.options = options;
@@ -95,6 +104,7 @@ static void preset(int save) {
                 ok &= writeGradientRecord(temp, L"PresetGradients1", slots[slot], &slotGradients);
             else if (gradientRecordStatus(temp, L"PresetGradients1", slots[slot]) != 0)
                 ok = 0; // Do not pair new legacy data with concurrently introduced optional data.
+            ok &= writeDockRecord(temp,L"PresetTrees2",slots[slot],&slotTree);
             ok = publishProfile(temp, ok);
         }
         if (!ok)
@@ -111,6 +121,11 @@ static void preset(int save) {
     if (gradientOpaque && gradientStatus == 1 && gradientAny(&slotGradients)) {
         modalMessageBox(panel, L"Current profile has unsupported gradient data. This gradient preset was not applied.",
                         L"Compact Spectrum", MB_ICONWARNING);
+        return;
+    }
+    if(dockOpaque&&treeStatus==1){
+        modalMessageBox(panel,L"Current profile has unsupported layout data. This layout preset was not applied.",
+                        L"Compact Spectrum",MB_ICONWARNING);
         return;
     }
     p.path[2047] = 0;
@@ -150,8 +165,14 @@ static void preset(int save) {
     migrateWorkspaceInk(&work);
     if (gradientStatus != 1) memset(&slotGradients, 0, sizeof slotGradients);
     gradientAdopt(&slotGradients, (workspaceOK ? 0xff : 0) | (visualOK ? 0x100 : 0));
-    changeMode(mode);
+    int profileOpaque=dockOpaque;
+    restoreDockRecord(L"PresetTrees2",slots[slot]);
+    int slotOpaque=dockOpaque;
+    dockOpaque=profileOpaque; // Preserve any opaque normal record, not an opaque slot.
+    dockPersist=!dockOpaque;
+    paused=0;wasSilent=0;resetGraph=1;changed();
     presetHint = gradientStatus < 0 ? "Preset loaded with legacy colors; stored gradient unavailable." : "Preset loaded.";
+    if(slotOpaque)presetHint="Preset loaded with legacy layout; stored tree unavailable.";
     fonts();
     appearance();
     resizeMain(opt.width, opt.height);

@@ -29,6 +29,7 @@ static ULONGLONG checkAt, lastPacket;
 static HWND window;
 static RECT monitorRect;
 #define COMPACT_NATIVE_WAVE_BASS 1
+#define COMPACT_NATIVE_DOCK 1
 #include "meter_core.h"
 #include "pacing.h"
 #include "flow_trace.h"
@@ -67,6 +68,7 @@ static Dock dock = {.depth = 180};
 static int applyingDock;
 static WCHAR background[2048];
 #include "gradient_io.h"
+#include "dock_io.h"
 // One immutable snapshot per save. The UI never waits for profile I/O except at exit.
 static struct {
     Settings settings;
@@ -76,6 +78,8 @@ static struct {
     Workspace workspace;
     CsgBank gradients;
     int writeGradients;
+    DTVState tree;
+    int writeTree;
     Dock dock;
     Dynamics dynamics;
     Visual style;
@@ -146,6 +150,7 @@ static DWORD WINAPI storeProfile(void *unused) {
     ok &= WRITE(L"workspace1", workspace);
     if (pending.writeGradients) ok &= writeGradientRecord(temp, L"Compact", L"gradient1", &pending.gradients);
     ok &= WRITE(L"arrangement1", arrangement);
+    if(pending.writeTree)ok &= writeDockRecord(temp,L"Compact",L"tree2",&pending.tree);
     ok &= WritePrivateProfileStringW(L"Compact", L"desktop", pending.locked ? L"1" : L"0", temp);
     if (pending.locked) ok &= WRITE(L"monitor", monitor);
     WCHAR number[12];
@@ -171,6 +176,8 @@ static void finishSave(int wait) {
 }
 static void saveSettings(void) {
     if (!dirty || writer) return;
+    pending.writeTree=dockSnapshot(&pending.tree);
+    if(dockPersist&&!dockOpaque&&!pending.writeTree){saveFailed=1;saveAt=GetTickCount64()+2000;return;}
     pending.settings = opt;
     pending.settings.peak = hold;
     pending.settings.pinned = pin;
@@ -199,6 +206,7 @@ static void saveSettings(void) {
     }
 }
 static void loadSettings(void) {
+    dropLegacyDock();dockOpaque=dockPersist=0;
     gradientClearAll();
     gradientOpaque = gradientRecordKnown = 0;
     opt = defaults;
@@ -269,6 +277,7 @@ static void loadSettings(void) {
     gradientRecordKnown = gradientStatus == 1;
     if (gradientRecordKnown)
         gradientAdopt(&loaded, (workspaceOK ? 0xff : 0) | (settingsOK && visualOK ? 0x100 : 0));
+    restoreDockRecord(L"Compact",L"tree2");
     hold = opt.peak;
     pin = opt.pinned;
 }
@@ -330,7 +339,7 @@ static const char *outputStatus(void) {
 static int hoverMeter = -1;
 
 // Drawing and hit testing share the same bounds at all window sizes and DPI scales.
-enum { QUICK_SETTINGS = 5, QUICK_DESKTOP, QUICK_FIT, QUICK_LAYOUT, QUICK_MAX, QUICK_SNAP, QUICK_ZONE };
+enum { QUICK_SETTINGS = 5, QUICK_DESKTOP, QUICK_FIT, QUICK_LAYOUT, QUICK_MAX, QUICK_SNAP, QUICK_CONTROLS, QUICK_ZONE };
 static int showHandle, keyboardTools, snapGrid;
 static int nativeMoveLoop, nativeMenuLoop;
 static void maximizeWindow(void) {
@@ -341,6 +350,7 @@ static void maximizeWindow(void) {
 static int dragHeight(int h) { return min(px(64), min(h * 46 / 100, max(px(52), h / 3))); }
 static int captionAt(POINT p, int h) {
     RECT lane;
+    if(dockChromeCompact)return PtInRect(&dockGrip,p);
     if (compactCaptionLane(&lane)) return PtInRect(&lane, p);
     int limit = dragHeight(h);
     int i = paneAt(p);
@@ -355,6 +365,7 @@ static int action(int x, int y, int w);
 
 static void toggle(int i) {
     repaint = 1;
+    if(i==QUICK_CONTROLS){keyboardTools=1;snapGrid=0;return;}
     if (i == QUICK_SNAP) {
         snapGrid = !snapGrid;
         return;
@@ -381,7 +392,7 @@ static void toggle(int i) {
     if (i == QUICK_DESKTOP) setLock(!locked);
     if (i == QUICK_FIT) fitMonitor();
     if (i == QUICK_LAYOUT) {
-        layout.shape = (layout.shape + 1) % 3;
+        setDockShape((layout.shape+1)%3);
         changed();
         if (panel) InvalidateRect(panel, NULL, FALSE);
     }
@@ -425,6 +436,7 @@ static int moveEvent(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     RECT r;
     GetClientRect(h, &r);
+    if(msg==WM_NCHITTEST||msg==WM_LBUTTONDOWN||msg==WM_RBUTTONUP)arrange(r.right,r.bottom);
     if (flowRecords && (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP ||
                         msg == WM_CAPTURECHANGED || msg == WM_MOUSEWHEEL ||
                         (msg == WM_MOUSEMOVE && pressed)))
@@ -484,6 +496,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == 42) setLock(0);
         return 0;
     case WM_ACTIVATE:
+        if(dockChromeCompact&&LOWORD(wp)==WA_INACTIVE){keyboardTools=snapGrid=0;repaint=1;}
         // Hiding an owned settings window can activate its owner synchronously.
         if (locked && !hidingSettings && LOWORD(wp) != WA_INACTIVE &&
             (!panel || ((HWND)lp != panel && !IsWindowVisible(panel))))
@@ -496,6 +509,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         }
         break;
     case WM_DPICHANGED: {
+        dockCancelEdit();dockMotionID=-1;
         dpi = LOWORD(wp) / 96.;
         fonts();
         repaint = 1;
@@ -564,6 +578,8 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         }
         break;
     case WM_SIZE:
+        if(dragGesture){dockCancelEdit();}
+        dockMotionID=-1;
         if (adjustingSize || applyingDock || dock.anchor || wp == SIZE_MAXIMIZED) {
             repaint = 1;
             return 0;
@@ -598,7 +614,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (locked) return HTTRANSPARENT;
         POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         ScreenToClient(h, &p);
-        int x = p.x, y = p.y, w = r.right, b = r.bottom, e = IsZoomed(h) ? 0 : px(5);
+        int x = p.x, y = p.y, w = r.right, b = r.bottom, e = IsZoomed(h) ? 0 : dockResizeEdge();
         if (y < e) return x < e ? HTTOPLEFT : x >= w - e ? HTTOPRIGHT : HTTOP;
         if (y >= b - e) return x < e ? HTBOTTOMLEFT : x >= w - e ? HTBOTTOMRIGHT : HTBOTTOM;
         if (x < e) return HTLEFT;
@@ -610,13 +626,17 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_LBUTTONDOWN: {
         int item = action(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), r.right);
+        if(dockChromeCompact&&keyboardTools&&item<0){keyboardTools=snapGrid=0;repaint=1;}
         if (item >= 0) {
             toggle(item);
             return 0;
         }
         origin = (POINT){GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        dockBeginEdit();
         dragSource = dragTarget = -1;
         dragSplit = dividerAt(origin);
+        dragNode=dragSplit>=0?dockGeom.divider[dragSplit].node:-1;
+        dragAxis=dragSplit>=0?dividers[dragSplit].axis:0;
         pressed = dragSplit >= 0 ? 3 : 1;
         SetCapture(h);
         return 0;
@@ -651,9 +671,11 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (pressed == 1 && (abs(pos.x - origin.x) > px(4) || abs(pos.y - origin.y) > px(4))) {
             pressed = 2;
             dragSource = paneAt(origin);
+            dragID=dragSource>=0?meterList[dragSource]:-1;
         }
         if (pressed == 2) {
             dragTarget = paneAt(pos);
+            previewDock(pos);
             SetCursor(LoadCursor(NULL, IDC_HAND));
         }
         if (!locked && !showHandle) {
@@ -665,27 +687,25 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_MOUSELEAVE:
+        if(dockChromeCompact)keyboardTools=0;
         showHandle = snapGrid = 0;
         repaint = 1;
         return 0;
+    case WM_CANCELMODE:
     case WM_CAPTURECHANGED:
-        pressed = 0;
-        dragSplit = dragSource = dragTarget = -1;
-        repaint = 1;
+        dockCancelEdit();
+        pressed=0;dragSplit=dragSource=dragTarget=-1;
+        if(msg==WM_CANCELMODE&&GetCapture()==h)ReleaseCapture();
         return 0;
-    case WM_LBUTTONUP:
-        if (pressed == 2 && dragSource >= 0 && dragSource < meterCount) {
-            int target = paneAt((POINT){GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});
-            if (target >= 0 && target != dragSource) {
-                swapPanes(dragSource, target);
-                resetGraph = 1;
-                changed();
-            }
-        }
-        pressed = 0;
-        dragSource = dragTarget = dragSplit = -1;
-        if (GetCapture() == h) ReleaseCapture();
+    case WM_LBUTTONUP: {
+        if(dragGesture&&pressed==2)previewDock((POINT){GET_X_LPARAM(lp),GET_Y_LPARAM(lp)});
+        if(dragGesture&&pressed==3)moveDivider((POINT){GET_X_LPARAM(lp),GET_Y_LPARAM(lp)});
+        if(dragGesture&&dragPlanValid)dockAccept(&dragPlan,pressed==2?dragID:-1);
+        dockCancelEdit();
+        pressed=0;dragSource=dragTarget=dragSplit=-1;
+        if(GetCapture()==h)ReleaseCapture();
         return 0;
+    }
     case WM_RBUTTONUP: {
         int i = paneAt((POINT){GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});
         if (i >= 0 && !locked) meterMenu(meterList[i], h);
@@ -710,6 +730,8 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 repaint = 1;
             }
             if (wp == VK_ESCAPE) {
+                dockCancelEdit();pressed=0;dragSplit=dragSource=dragTarget=-1;
+                if(GetCapture()==h)ReleaseCapture();
                 keyboardTools = snapGrid = 0;
                 repaint = 1;
             }
@@ -952,6 +974,7 @@ void meter_draw(const double *db, size_t n, int fresh) {
         if (!modalFrame) Sleep(30);
         return;
     }
+    arrange(w,h);
     static int moving = 1, prevRate = -1;
     static ULONGLONG tail;
     if (fresh || (!silent && !paused && received)) {
@@ -1057,37 +1080,12 @@ void meter_draw(const double *db, size_t n, int fresh) {
     paintMedia(dc, l, t, width, height);
     COLORREF grid = opt.light ? RGB(228, 232, 239) : RGB(29, 29, 29);
     GdiFlush();
-    arrange(w, h);
     for (int idx = 0; idx < meterCount; idx++) {
         RECT cell = panes[idx];
         int x = cell.left, y = cell.top, x2 = cell.right, y2 = cell.bottom;
         int col = x > 0, row = y > 0;
-        int ax = l, ay = t, aw = width, ah = height;
-        if (meterCount > 1) {
-            // Padding is optional; the signal area is not. Reserve room for
-            // at least eight logical pixels whenever this pane can hold them.
-            int padX = min(px(5), max(0, (x2 - x - px(8)) / 2));
-            int padY = min(px(4), max(0, (y2 - y - px(8)) / 2));
-            ax = x + padX;
-            ay = y + padY;
-            aw = x2 - ax - padX;
-            ah = y2 - ay - padY;
-        }
-        if (meterList[idx] == LEVELS && !locked && ay < px(39)) {
-            // Keep the same scale on hover. A short row can use the gap
-            // between the controls instead of losing its entire height.
-            int left = max(ax, px(w < px(320) ? 160 : 220));
-            int right = min(ax + aw, w - px(96));
-            int minPair = ah < px(55) ? px(8) : px(24);
-            if (right - left >= minPair && ah < px(148)) {
-                ax = left;
-                aw = right - left;
-            } else if (left > ax || right < ax + aw) {
-                int inset = min(px(39) - ay, max(0, ah - px(12)));
-                ay += inset;
-                ah -= inset;
-            }
-        }
+        RECT p=nativePlotRect(idx,w);
+        int ax=p.left,ay=p.top,aw=p.right-p.left,ah=p.bottom-p.top;
         activePaint = meterList[idx];
         plot.left = x;
         plot.top = y;
@@ -1125,16 +1123,51 @@ void meter_draw(const double *db, size_t n, int fresh) {
         pill(px(9), px(42), px(226), px(24), BG);
         centeredText(px(20), px(54), mono, inspect ? WHITE : active ? GREEN : DIM, s, TA_LEFT);
     }
-    if (pressed == 2 && dragTarget >= 0 && dragTarget < meterCount && dragSource >= 0 &&
-        dragSource < meterCount) {
-        RECT a = panes[dragTarget];
-        int x = (a.left + a.right) / 2, y = (a.top + a.bottom) / 2;
-        box(a.left, a.top, a.right - a.left, 2, GREEN);
-        box(a.left, a.bottom - 2, a.right - a.left, 2, GREEN);
-        box(a.left, a.top, 2, a.bottom - a.top, GREEN);
-        box(a.right - 2, a.top, 2, a.bottom - a.top, GREEN);
-        pill(x - px(57), y - px(14), px(114), px(28), BG);
-        centeredText(x, y, ui, WHITE, modes[meterList[dragSource]], TA_CENTER);
+    if(pressed==2&&dragGesture){
+        if(dragPlanValid){
+            // Show the exact outcome for every affected pane, not just a target cell.
+            for(int i=0;i<dragPlan.geom.count;i++){
+                int id=dragPlan.geom.order[i];
+                DTRect q=dragPlan.geom.pane[id];
+                if(dt_same_rect(q,dockGeom.pane[id]))continue;
+                COLORREF ink=id==dragID?GREEN:DIM;
+                int k=max(1,px(id==dragID?2:1));
+                box(q.l,q.t,dt_w(q),k,ink);box(q.l,q.b-k,dt_w(q),k,ink);
+                box(q.l,q.t,k,dt_h(q),ink);box(q.r-k,q.t,k,dt_h(q),ink);
+            }
+            DTRect q=dragPlan.geom.pane[dragID];
+            int x=(q.l+q.r)/2,y=(q.t+q.b)/2;
+            int labelWidth=min(px(144),w-px(10));
+            x=max(labelWidth/2+px(2),min(w-labelWidth/2-px(2),x));
+            y=max(px(15),min(h-px(15),y));
+            pill(x-labelWidth/2,y-px(13),labelWidth,px(26),BG);
+            const char *verb=dragZone==DT_ZONE_CENTER?"Swap":dragZone==DT_SEAM?"Insert":"Dock";
+            char preview[64];snprintf(preview,sizeof preview,"%s %s",verb,modes[dragID]);
+            centeredText(x,y,ui,WHITE,preview,TA_CENTER);
+        } else if(dragRejected){
+            pill(w/2-px(65),h/2-px(13),px(130),px(26),BG);
+            centeredText(w/2,h/2,ui,WHITE,"Cannot dock here",TA_CENTER);
+        }
+    }
+    // Brief moving focus outline after a committed dock/swap. Graph/hit
+    // geometry takes its final non-overlapping position immediately.
+    if(dockMotionID>=0){
+        double t=(GetTickCount64()-dockMotionAt)/155.;
+        if(!uiMotion||t>=1||locked) dockMotionID=-1;
+        else {
+            double k=1-(1-t)*(1-t)*(1-t);
+            for(int id=0;id<MODE_COUNT;id++)if(dockMotionMask&(1u<<id)){
+                RECT from=dockMotionFrom[id],to=dockMotionTo[id];
+                RECT a={round(from.left+(to.left-from.left)*k),round(from.top+(to.top-from.top)*k),
+                        round(from.right+(to.right-from.right)*k),round(from.bottom+(to.bottom-from.bottom)*k)};
+                COLORREF ink=id==dockMotionID?GREEN:DIM;
+                box(a.left,a.top,a.right-a.left,px(1),ink);
+                box(a.left,a.bottom-px(1),a.right-a.left,px(1),ink);
+                box(a.left,a.top,px(1),a.bottom-a.top,ink);
+                box(a.right-px(1),a.top,px(1),a.bottom-a.top,ink);
+            }
+            moving=1;
+        }
     }
     if (!locked && showHandle) {
         int k = dragSplit >= 0 ? dragSplit : dividerAt(mouse);
