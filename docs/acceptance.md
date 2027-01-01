@@ -58,7 +58,7 @@ Choose review depth by risk. When recommending reasoning effort, use Low for exa
 ## Scopes
 
 - The recurring choppiness report was corrected to **Stereo scope**. Preserve the liked stereo spread and trail. Test mono, hard-panned, opposite phase and real music. Compare synchronized motion and sound, repeated frames, discontinuities, persistence and latency. Test **Oscilloscope** separately for a stable trigger, long centered trace and readable contrast.
-- **Long trace** is the separate wide, signed waveform on the right of Stream. Compare shape, visible duration, fill, channel, gain, alignment and color. Measure actual duration at 44.1, 48 and 96 kHz. The current 8192-frame ceiling permits only about 85 ms at 96 kHz even when 150 ms is requested.
+- **Long trace** is the separate wide, signed waveform on the right of Stream. Compare shape, visible duration, fill, channel, gain, alignment and color. Measure actual duration at 44.1, 48 and 96 kHz. Include 192 kHz and verify 150 and 180 ms with the extended 34,560-frame history. Check the effective duration on fallback to the short buffer.
 - Aim for display-paced, lightweight rendering. Do not reintroduce a low frame-rate selector. Measure frame intervals and sample advance, inspect visible motion and compare identical passages under drag, resize, scrolling, popup menus, media and settings interaction. A 60 fps recording cannot prove high-refresh pacing. Verify the shipped Blood callback in the full host.
 
 ## Layout

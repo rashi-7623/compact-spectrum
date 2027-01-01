@@ -2,7 +2,7 @@
 
 ## Checkpoint
 
-The Windows-only CS31 review starts at e7bd32e and ends with the profile and video corrections in 374dd36. Work locally on feature/meter-workspace; check git status and log before resuming. The code changes for items 1–9 are locally accepted, with the independent review of item 8 explicitly incomplete. The final isolated build and machine checks for item 10 passed; interactive acceptance and installation are separate gates. No publication, push, tag, or change to a dormant port is part of this checkpoint.
+Windows 0.1.3 Alpha includes the fixes below. The release build passed the native UI smoke test and 432 hidden checks. Physical mixed-DPI and high-refresh testing remain open.
 
 Keep the usual canvas minimal, the UI and repository documentation in English, and preserve profile/preset records, meter IDs, calibration, shortcuts, and system playback and volume. Do not infer audible quality, physical control usability, or real-time smoothness from a hidden test. Keep machine paths, recordings, profiles, and detailed local evidence outside Git.
 
@@ -25,20 +25,9 @@ See [build prerequisites](build.md). The conventional full Windows command opens
     blood lint
     git diff --check
 
-For the final CS31 review, keep the previous Compact.exe and Preview.exe untouched and build the separate Preview-CS31-final.exe:
-
-    .\build.ps1 -Output Preview-CS31-final.exe -Test
-    .\tests\experience.ps1
-    blood check
-    blood test
-    blood lint
-    git diff --check
-
 Use a disposable LOCALAPPDATA and temporary directory when a diagnostic writes files. The ordinary app is a single-instance program: launching another normal binary may show the existing app's settings. Do not launch it to test a separate profile while it is running.
 
 The hidden experience suite uses actual Windows drawing and window procedures, synthetic signals and simulated display scales. It reports failures by exit code. The separate tests/profile_transactions.c is deliberately opt-in: compile with the same native libraries as tests/windows_ui.c, run from a fresh test directory with LOCALAPPDATA equal to its tx-localappdata child, and invoke write then read in separate processes. The write phase rejects an already existing profile. It injects storage failures and modal answers without showing a window.
-
-At this checkpoint, the final separate build, portable C/Blood tests, check, test, lint, diff check, hidden experience (432/432), and separate profile transaction test (23/23 + 5/5) passed. The manual windows_ui.c test compiled but was not run because it opens a window and interactive approval had not been obtained. Thus the complete visible -TestUI invocation is **not verified**. The final build was not launched or installed during these checks. The final executable hash differs from the earlier item-9 candidate because the separate file name is embedded in version resources and the linker build identifier changes; executable .text, .data, .pdata, .tls, and .reloc are identical. The manifest and all icon resources are identical. Record the exact artifact hash before selecting the installable binary.
 
 ## Diagnostic baseline
 
@@ -55,7 +44,7 @@ The following records describe tests that were actually performed. The developer
 | 7. Colors | 7da6096 | Real renderer samples in existing light/dark palette controls and native menu swatches, accurate reversed draft, fixed Ember map explanation, separate Peak Hz and Tone. Independent 609/609 plus 7 persistence checks and 377/377 native regression. Real popup/OS theme, source-video comparison and independent interactive review remain unverified. |
 | 8. Windows operations | 98ffca7 | Apply scaled minimum dimensions before right/bottom anchor alignment and update fonts before resnapping. Developer's exact hidden window repro: old 7 failures -> native 426/426; 64 hidden geometry, 38 shell-boundary simulations, 8 isolated save/reload and 6 fake-packet modal checks pass. Independent QA interrupted after 71/71 preliminary checks; no final independent pass. The code was accepted on the existing developer evidence, not by completing the interrupted trial. Independent interactive review remains pending. |
 | 9. Full integration | 473cc3f, 374dd36 | Stage complete profile/preset INI replacements in a unique same-directory file, serialize preset writes with the profile writer, retain original bytes on tested failures. Draw decoded video aperture, not decoder padding. Independent 111/111 including both previous partial-write failures and new-process checks; 28/28 transaction, 9/9 aperture, 432/432 developer regression. All 12 slots, synthetic legacy records, media and all eight meters examined. |
-| 10. Final verification | This checkpoint | Separate build, portable C and Blood, hidden 432 checks, opt-in 28 transaction checks, manual UI compile-only and preservation of original settings/executables/shortcut evidence. Final interactive command and normal installation await approval/inspection; no claim of complete interactive acceptance. |
+| 10. Final verification | 0.1.3 Alpha | Portable C and Blood, native UI smoke test, 432 hidden checks and 28 isolated transaction checks. Physical interaction remains a separate test. |
 
 The application retains these existing contracts:
 
@@ -70,7 +59,7 @@ The application retains these existing contracts:
 
 Do not silently convert these into passed results:
 
-- Physical initial-use/critical re-review of settings, right-click palettes, native menu, pane movement and snap: pending approval. Test physical mixed-DPI or multiple displays only when the hardware is available. Exercise Windows Snap flyout/real drag/maximize/restore, real tray and shortcuts, Win+D, desktop recovery, taskbar/work-area changes and restart while snapped when safe. The hidden tests used the available single 100% display plus simulated DPI/geometry, not a physical two-display system.
+- Physical initial-use/critical re-review of settings, right-click palettes, native menu, pane movement and snap remains open. Test physical mixed-DPI or multiple displays only when the hardware is available. Exercise Windows Snap flyout/real drag/maximize/restore, real tray and shortcuts, Win+D, desktop recovery, taskbar/work-area changes and restart while snapped when safe. The hidden tests used the available single 100% display plus simulated DPI/geometry, not a physical two-display system.
 - Real music, real Blood modal callback and loopback during physical settings and window interaction, audio-to-visual latency and high-refresh FPS. Synthetic native packet/FFT reference tests and timers are evidence of particular code paths, not perceived motion or actual audio pace. Quiet-phase timing spikes were observed in one independent synthetic run; a later run did not reproduce them. Real-world performance remains open.
 - Bishu/source comparison could not be completed from an authorized original. The matching 1200px local synthetic Stream sample is not that source video. Long video and further media types/codec variants, fractional aperture support and actual file-chooser operation remain open.
 - Storage under abrupt power loss or an externally modified profile, physical restart of the shipped executable and ordinary installation/shortcut use. Isolated fresh process profile tests establish consistent saved records, not these conditions. Keep the normal profile and shortcuts untouched; back up the old binary before a separately verified, authorized installation. Do not launch the executable without the appropriate interactive permission.

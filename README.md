@@ -1,27 +1,64 @@
 # Compact Spectrum
 
-A real-time visualizer for the sound playing on your desktop. Inspect frequencies, stereo width and levels without changing what you hear.
+See the frequencies, stereo image and dynamics of whatever is playing on your desktop. Keep a thin strip above your player or arrange up to eight meters in one window.
 
-**[0.1.2 · Early alpha](https://github.com/rashi-7623/compact-spectrum/releases/tag/v0.1.2-alpha)** · Windows · Linux 0.1.1 · [MIT](LICENSE)
+**[Download for Windows 10 / 11 · x64 ZIP](https://github.com/rashi-7623/compact-spectrum/releases/download/v0.1.3-alpha/compact-spectrum-0.1.3-alpha-windows-x64.zip)** · [0.1.3 Alpha notes](https://github.com/rashi-7623/compact-spectrum/releases/tag/v0.1.3-alpha) · [SHA-256](https://github.com/rashi-7623/compact-spectrum/releases/download/v0.1.3-alpha/SHA256SUMS.txt) · [Linux 0.1.1](https://github.com/rashi-7623/compact-spectrum/releases/tag/v0.1.1-alpha)
 
-![Compact Spectrum on Windows showing the spectrum, stereo field, spectrogram, waveform and a stereo level meter](docs/windows.png)
+![Spectrum, stereo scope, spectrogram, waveform and stereo levels on Windows](docs/windows.png)
 
-## Download
+## Start on Windows
 
-| Platform | Download for x86-64 | Start |
-| --- | --- | --- |
-| Windows 10 / 11 | [Portable ZIP](https://github.com/rashi-7623/compact-spectrum/releases/download/v0.1.2-alpha/compact-spectrum-0.1.2-alpha-windows-x64.zip) | Extract all files and open `Compact.exe`. |
-| Ubuntu 22.04 / 24.04 | [Debian package](https://github.com/rashi-7623/compact-spectrum/releases/download/v0.1.1-alpha/compact-spectrum-0.1.1-alpha-linux-amd64.deb) | Open the package in your software installer, then launch **Compact Spectrum**. |
-| Other Linux desktops | [Portable archive](https://github.com/rashi-7623/compact-spectrum/releases/download/v0.1.1-alpha/compact-spectrum-0.1.1-alpha-linux-amd64.tar.gz) | Extract it and run `./compact-spectrum` inside the extracted folder. |
+1. Extract the ZIP and open **Compact.exe**. The portable alpha is unsigned. No installer is required.
+2. Play audio through the default Windows output. Compact Spectrum analyzes the signal in memory without recording audio, uploading it or changing playback.
+3. Press **S** and open **Meters**. Toggle a meter to show it, or select its name to tune it.
 
-Play audio through your default output, then press **S** to open settings. Press **Space** to freeze or resume the display.
+**Try a compact layout.** Save your current setup in one of 12 preset slots, then choose **Presets → Stream**. The left waveform shows the envelope, the center bars show stereo levels and the right trace shows individual sample peaks over a shorter time span.
 
-These builds are unsigned. Verify your download with the SHA-256 checksums for [Windows 0.1.2](https://github.com/rashi-7623/compact-spectrum/releases/download/v0.1.2-alpha/SHA256SUMS.txt) or [Linux 0.1.1](https://github.com/rashi-7623/compact-spectrum/releases/download/v0.1.1-alpha/SHA256SUMS.txt). There is no macOS build yet.
+## What's new in 0.1.3
+
+- Small windows keep more room for the graphs. Hovering over the controls keeps the level bars at the same scale.
+- Fixed gain holds the oscilloscope steady through loud peaks. The waveform now respects its dB floor at 100% gain.
+- Long trace can show 180 ms at 192 kHz. Freeze holds the stereo scope still while audio continues.
+- Palette previews reflect the meter colors. Level sensitivity and timing have separate controls.
+- Settings and presets are saved together. Video backgrounds crop padding from supported decoders.
+
+## Controls
+
+Hover or press **Tab** to reveal the toolbar. Right-click a meter for its main adjustment, palette and pane size controls.
+
+| To do this | Use |
+| --- | --- |
+| Move the window / swap meters / resize panes | Drag the top area / graph body / divider |
+| Freeze or resume | **Space** |
+| Fit the monitor width / cycle layouts | **F** / **L** |
+| Place the window | Monitor icon → edge, corner or **Free** in the center |
+| Enter or leave desktop mode | **D** with the window focused. To return, use the tray menu or **Ctrl + Alt + M** if available. |
+| Select a view | **1** Spectrum · **2** Waveform · **3** Spectrogram · **4** Stereo scope |
+| Toggle stereo levels | **5** RMS & Peak |
+| Select a scope or meter | **6** Oscilloscope · **7** VU · **8** Long trace |
+
+### Tune the display
+
+**More movement.** Increase **Sensitivity** in RMS & Peak. At 100% the scale is linear in dB. For quicker timing, right-click the bars and select **Fast response (timing only)**. Open **Advanced** for the measurement windows, rise and decay. A taller pane makes small changes easier to see.
+
+**Color by sound.** Right-click Waveform and choose **Palette → White bass / violet highs**. In **Color by**, **Peak Hz** follows the strongest frequency, which can be a harmonic. **Tone** follows brightness, so cymbals can change the color even over steady bass. Choose **Shared** to follow the global palette.
+
+**Compare levels.** Choose **Fixed** for a stable reference. **Live** adapts the display to recent audio. Neither affects speaker volume.
+
+## Troubleshooting
+
+- **Flat graphs?** Check that the player uses the default output and press **Space** if the display is frozen.
+- **Settings open instead of a second window?** Compact Spectrum runs one instance. Look for the existing window or tray icon.
+- **Updating?** Quit the running copy before replacing the extracted files. Settings and presets live in `%LOCALAPPDATA%\CompactSpectrum`. Back up that folder before trying an alpha.
 
 <details>
-<summary>Linux setup and troubleshooting</summary>
+<summary>Linux 0.1.1 · Downloads, controls and troubleshooting</summary>
 
-On Ubuntu, you can also open a terminal in the download folder and run
+[Ubuntu 22.04 / 24.04 (.deb)](https://github.com/rashi-7623/compact-spectrum/releases/download/v0.1.1-alpha/compact-spectrum-0.1.1-alpha-linux-amd64.deb) · [Portable tar.gz](https://github.com/rashi-7623/compact-spectrum/releases/download/v0.1.1-alpha/compact-spectrum-0.1.1-alpha-linux-amd64.tar.gz) · [SHA-256](https://github.com/rashi-7623/compact-spectrum/releases/download/v0.1.1-alpha/SHA256SUMS.txt)
+
+Linux x86-64 shows one main view and optional stereo levels. Press **S** for the meter menu, **C** for palettes, **T** for the theme, **G** for the grid, **H** for spectrum peaks and **L** for live scaling. Preferences are saved on exit.
+
+Extract the portable archive and run `./compact-spectrum` inside its folder. On Ubuntu, you can also open a terminal in the download folder and run
 
 ```sh
 sudo apt install ./compact-spectrum-0.1.1-alpha-linux-amd64.deb
@@ -36,32 +73,8 @@ If the graph stays flat, check that the player is using the system default outpu
 
 </details>
 
-## Controls
-
-| Key | View | Key | View |
-| --- | --- | --- | --- |
-| 1 | Spectrum · 20 Hz to 20 kHz | 4 | Stereo scope |
-| 2 | Waveform | 6 | Oscilloscope |
-| 3 | Spectrogram | 7 | VU meter |
-
-**5** toggles the RMS and peak meter. **Tab** toggles the toolbar. **S** opens settings on Windows or the meter menu on Linux.
-
-**Windows 0.1.2** · Hover over the graph for settings, pin, desktop placement, fit to width, layout and freeze. Drag the top edge to move the window, a graph to swap positions or a divider to resize. **F** fits the monitor width. **L** cycles grid, row and column. Up to eight meters can share the window. Right-click a meter to choose a palette, reverse it or edit three colors. Choose Shared to follow Appearance. Drag the top area to the screen edge for Windows Snap. The monitor icon opens a separate grid of eight placements with Free in the center.
-
-In **Meters**, use a switch to show a meter or select its name for advanced controls. **Layout** controls the grid and pane arrangement. **Placement** lets you pick a monitor, dock to an edge, move to a corner or return to **Free**. Dragging from the top releases a snapped window.
-
-**Scale** applies to all meters. Fixed gain at 100% matches 1000% in earlier builds. Live follows the average of recent stereo peaks. Increase **Averaging** to ignore short jumps or **Response** for a more gradual adjustment. Live changes the displayed range, so use Fixed for calibrated comparisons.
-
-**Presets → Stream** places a rainbow waveform, slim stereo bars and a long sample trace side by side. Save your current layout in one of 12 slots first if you want to switch back. **8** selects Long trace. Its time span is limited by the most recent 8192 stereo frames. Tone colors each 5 ms block by its brightness. Right-click the waveform and choose **White bass / violet highs** for the Frost palette.
-
-**Waveform → Color by → Peak Hz** uses the strongest frequency at each point in time. This can be a harmonic. **RMS & Peak** has separate averaging and peak windows, rise and decay controls, and **Dynamic color** for level-dependent bars. Sensitivity at 100% keeps a linear dB scale. Higher settings accentuate changes around recent music levels. For a fast starting point, right-click the bars and choose Fast response.
-
-**D** switches to desktop mode. Hover over an exposed part of the desktop for window, settings and close controls. **Ctrl + Alt + M** or the tray menu returns to window mode.
-
-**Linux** shows one main view plus the optional stereo meter. Use **C** to cycle palettes, **T** for the theme, **G** for the grid, **H** for spectrum peaks and **L** for live scaling. Preferences are saved on exit.
-
 ## Development
 
-The app monitors the default output in memory. It does not save audio, send it over the network or change playback. This alpha is intended for visual monitoring. Controls and preset formats may change.
+[Build and test](docs/build.md) · [Windows verification](docs/windows-development.md) · [Report a problem](https://github.com/rashi-7623/compact-spectrum/issues/new) · [MIT license](LICENSE)
 
-[Build from source](docs/build.md) · [Report a problem](https://github.com/rashi-7623/compact-spectrum/issues/new) · [License](LICENSE)
+For a reproducible report, include the app version, operating system, output sample rate, display scale, layout and the steps that triggered the issue.

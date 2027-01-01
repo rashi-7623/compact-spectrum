@@ -9,9 +9,11 @@ See the [Windows development checkpoint](windows-development.md) for current UI 
 Use PowerShell with Blood and its LLVM tools installed in `%LOCALAPPDATA%\Programs\Blood`. The alpha was built with Blood 0.0.25.
 
 ```powershell
-.\build.ps1 -Test
+.\build.ps1 -Test -TestUI
 .\Compact.exe
 ```
+
+The UI smoke test briefly opens an isolated settings window, then runs the hidden rendering checks. For a non-interactive build, omit `-TestUI` and run `.\tests\experience.ps1` separately.
 
 Close the app before rebuilding it in place. To test and package a separate copy, run `.\package-windows.ps1`. The portable ZIP is written to `native/dist`.
 
