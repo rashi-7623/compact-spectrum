@@ -57,7 +57,7 @@ static void setValue(Row r, int v) {
     }
     if (r.value == &opt.palette) mapPalette(opt.palette);
     if (tab == COLORS || tab == PLACEMENT) appearance();
-    if (tab == PLACEMENT) checkDesktop = 0;
+    if(r.value==&style.desktopMargin&&(locked||deskPending))desktopStop("Screen inset changed. Choose Desktop again to verify the new bounds.",1);
     refresh();
 }
 static void finishEdit(int commit) {
@@ -328,7 +328,10 @@ static void paintRow(Row row, int y, int idx) {
         switchControl(idx, &startsAtLogin, startsAtLogin, y + 15);
         break;
     case PLACE:
-        choiceGroup(y, 2, (const char *[]){"Window", "Desktop"}, locked);
+        segment(156, y, 156, "Window", !locked);
+        { int left=pt(312),width=pt(464)-left,top=pt(y),height=pt(y+30)-top;
+          pill(left,top,width,height,opt.light?RGB(240,240,240):RGB(39,39,39));
+          centeredText(left+width/2,top+height/2,textFont,DIM,"Desktop unavailable",TA_CENTER); }
         break;
     case STREAM:
         segment(156, y, 312, "Rainbow  /  Levels  /  Long trace", 0);
@@ -395,6 +398,7 @@ static const char *panelHint(void) {
                                      "Save a layout and its meter settings in one of twelve slots.",
                                      "Point to a control for help."};
     if (editing >= 0) return "Enter applies; Esc or scrolling cancels the edit.";
+    if(tab==PLACEMENT&&desktopHint&&(deskPending||i<=0))return desktopHint;
     if(tab==COLORS&&backgroundRecord==E2_OPAQUE)return "Stored background controls are unsupported and kept unchanged.";
     if(dockOpaque&&(tab==METERS||tab==LAYOUT))return "Stored layout is unsupported; layout edits are disabled.";
     if(dockPolicyOpaque&&(tab==METERS||tab==LAYOUT))return "Stored view policy kept. Basic layout editing is available.";
@@ -514,15 +518,15 @@ static const char *panelHint(void) {
                  {"Grid", "Show reference lines behind the graph."},
                  {"Labels on expand", "Show values on hover."},
                  {"Background", "Choose a picture or video behind the graph."},
-                 {"Placement", "Desktop locks the graph behind your open windows."},
+                 {"Placement", desktopUnavailable},
                  {"Window size", "Apply a preset window size."},
                  {"Width", "Set the window width in pixels."},
                  {"Height", "Set the window height in pixels."},
                  {"Opacity", "Fade the entire window, including the graph."},
                  {"Transparent plot", "Let the desktop show through empty parts of the plot."},
                  {"UI scale", "Resize the controls and text."},
-                 {"Desktop opacity", "Fade the desktop visualization."},
-                 {"Protect icons", "Leave space around desktop shortcuts."},
+                 {"Desktop opacity", "Retained setting; unavailable in this build."},
+                 {"Protect icons", "Desktop safety has not been verified."},
                  {"Screen inset", "Move the graph in from the edges."},
                  {"Quick setup", "Apply a starting layout and its display settings."},
                  {"Edge meter", "Show the small L and R volume bars on the right."},
@@ -1110,7 +1114,7 @@ static void panelClick(int x, int y) {
         setLock(x >= 312);
         measureSheet();
         scrollTo(0);
-        break;
+        return; // unavailable mode selection is not a settings transaction
     case SCENE:
         scene((x - 156) / 78);
         break;
@@ -1288,7 +1292,7 @@ static LRESULT CALLBACK panelProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         hidingSettings = 1;
         ShowWindow(h, SW_HIDE);
         hidingSettings = 0;
-        if (!locked) SetFocus(window);
+        if (!locked&&!deskMainHidden) SetFocus(window);
         return 0;
     case WM_LBUTTONDOWN:
         removeSelected = 0;
@@ -1440,7 +1444,7 @@ static void openPanel(void) {
     }
     RECT r, p;
     GetWindowRect(window, &r);
-    selectSection(METERS);
+    selectSection(deskMainHidden&&!locked?PLACEMENT:METERS);
     checkStartup();
     fitPanel(panel, GetDpiForWindow(window), r);
     GetWindowRect(panel, &p);

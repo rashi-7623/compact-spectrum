@@ -313,13 +313,15 @@ static void loadSettings(void) {
     hold = opt.peak;
     pin = opt.pinned;
 }
+static void desktopSetOpacity(int value);
 static void appearance(void) {
     int dark = !opt.light;
     DwmSetWindowAttribute(window, 20, &dark, sizeof dark);
     if (panel) DwmSetWindowAttribute(panel, 20, &dark, sizeof dark);
     SetLayeredWindowAttributes(window, RGB(1, 2, 3),
-                               (BYTE)round(2.55 * (locked ? style.desktopOpacity : opt.opacity)),
-                               LWA_ALPHA | ((locked || opt.clear) ? LWA_COLORKEY : 0));
+                               (BYTE)round(2.55 * opt.opacity),
+                               LWA_ALPHA | (opt.clear ? LWA_COLORKEY : 0));
+    desktopSetOpacity((int)round(2.55*style.desktopOpacity));
 }
 static void fonts(void) {
     scale = dpi * opt.zoom / 100.;
@@ -354,9 +356,7 @@ static void resizeMain(int width, int height) {
 #include "media.h"
 #include "placement.h"
 #include "layout.h"
-static HWND deskTools;
 static int hidingSettings;
-static void updateDeskTools(void);
 #include "desktop.h"
 
 #include "capture.h"
@@ -512,7 +512,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                         (msg == WM_MOUSEMOVE && pressed)))
         FLOW("input", msg, wp);
     if (taskCreated && msg == taskCreated) {
-        trayAdd();
+        desktopInvalidate();trayAdd();
         return 0;
     }
     if (msg == WM_NCLBUTTONDBLCLK && wp == HTCAPTION && !locked) {
@@ -554,6 +554,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (dock.anchor) snapTo(dock.anchor, -1);
         return 0;
     case WM_SETTINGCHANGE:
+        desktopInvalidate();
         if (dock.anchor) PostMessageW(h, WM_APP + 3, 0, 0);
         readMotionPreference();
         break;
@@ -579,13 +580,10 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             PostMessageW(h, WM_APP + 2, 0, 0);
         break;
     case WM_SYSCOMMAND:
-        if (locked && ((wp & 0xfff0) == SC_MINIMIZE || (wp & 0xfff0) == SC_RESTORE)) {
-            PostMessageW(h, WM_APP + 2, 0, 0);
-            return 0;
-        }
+        if((wp&0xfff0)==SC_MINIMIZE||(wp&0xfff0)==SC_RESTORE)desktopInvalidate();
         break;
     case WM_DPICHANGED: {
-        mainClickMeter=-1;
+        desktopInvalidate();mainClickMeter=-1;
         dockCancelEdit();dockMotionID=-1;
         dpi = LOWORD(wp) / 96.;
         fonts();
@@ -596,13 +594,14 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         else if (!locked)
             SetWindowPos(h, NULL, target->left, target->top, target->right - target->left,
                          target->bottom - target->top, SWP_NOACTIVATE | SWP_NOZORDER);
-        else
-            checkDesktop = 0;
         return 0;
     }
     case WM_DISPLAYCHANGE:
+        desktopInvalidate();
         if (dock.anchor) PostMessageW(h, WM_APP + 3, 0, 0);
+#ifdef COMPACT_DESKTOP_MOCK_TEST
         checkDesktop = 0;
+#endif
         break;
     case WM_ENTERSIZEMOVE:
         if (!locked) releaseDock();
@@ -850,9 +849,12 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_ERASEBKGND:
         return 1;
+    case WM_CLOSE:
+        if(desktopDeferExit())return 0;
+        break;
     case WM_DESTROY:
         stopModalUpdates();
-        clearDesktopRegions();
+        desktopShutdown();
         Shell_NotifyIconW(NIM_DELETE, &tray);
         finishSave(1);
         saveSettings();
@@ -865,6 +867,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 static void releaseCanvas(void);
 static void releaseChrome(void);
 static __declspec(noinline) int start(size_t length) {
+    if(deRendererMode())return 0;
     HWND other = FindWindowW(L"CompactFFT", L"Compact | Desktop Spectrum");
     if (other) {
         DWORD pid;
@@ -930,7 +933,7 @@ static __declspec(noinline) int start(size_t length) {
         Screens s = screens();
         snapTo(FREE, s.current);
     }
-    if (restoreLock) setLock(1);
+    desktopRestoreSavedRequest();
     flowOpen();
     return 1;
 }
@@ -985,14 +988,10 @@ int meter_read(double *audio, size_t n) {
             if (panel) InvalidateRect(panel, NULL, FALSE);
         }
         updateDesktop();
-        updateDeskTools();
         FLOW("read", 0, paused);
         pollAudio(n);
-        if (IsIconic(window))
-            Sleep(panelMoving ? 8 : 75);
-        else if (locked && covered)
-            Sleep(panelMoving ? 8 : 30);
-    } while (IsIconic(window) || (locked && covered));
+        if (!locked&&IsIconic(window)) Sleep(panelMoving ? 8 : 75);
+    } while (!locked&&IsIconic(window));
     QueryPerformanceCounter(&started);
     selectMeters();
 
@@ -1079,6 +1078,10 @@ static void releaseChrome(void) {
 
 void meter_draw(const double *db, size_t n, int fresh) {
     RECT rect;
+#ifdef COMPACT_DESKTOP_MOCK_TEST
+    if(locked&&desktopLink.s)rect=(RECT){0,0,(LONG)desktopLink.s->w,(LONG)desktopLink.s->h};
+    else
+#endif
     GetClientRect(window, &rect);
     int w = rect.right, h = rect.bottom;
     if (w < 100 || h < 70) {
@@ -1347,7 +1350,21 @@ void meter_draw(const double *db, size_t n, int fresh) {
         }
     }
     drawToolbar(w, h);
+    if(desktopNoticeUntil){
+        // Transient status, not a new permanent control or layout region.
+        int tw=min(w-px(12),px(250)),th=px(29),x=(w-tw)/2,y=max(0,h-th-px(6));
+        if(tw>0){
+            pill(x,y,tw,th,BG);
+            RECT hint={x+px(4),y,x+tw-px(4),y+th};
+            SelectObject(dc,ui);SetTextAlign(dc,TA_LEFT);SetTextColor(dc,WHITE);
+            DrawTextA(dc,"Desktop safety unverified",-1,&hint,DT_SINGLELINE|DT_VCENTER|DT_CENTER|DT_END_ELLIPSIS|DT_NOPREFIX);
+        }
+    }
     RECT visible;
+#ifdef COMPACT_DESKTOP_MOCK_TEST
+    if(locked&&desktopLink.s){GdiFlush();dePublish(&desktopLink,plot.data,w,h);}
+    else
+#endif
     if (GetClipBox(screen, &visible) != NULLREGION)
         BitBlt(screen, visible.left, visible.top, visible.right - visible.left, visible.bottom - visible.top,
                dc, visible.left, visible.top, SRCCOPY);
@@ -1375,8 +1392,8 @@ static void pumpModalAudio(void) {
     if (!ring || traceFrames != N || quit) return;
     modalFrame = 1;
     FLOW("modal_read", modalDepth, paused);
-    pollAudio(2 * N);
-    if (paused || IsIconic(window) || (locked && covered)) {
+    updateDesktop();pollAudio(2 * N);
+    if (paused || (!locked&&IsIconic(window))) {
         traceValid = fftValid = 0;
         modalFrame = 0;
         return;

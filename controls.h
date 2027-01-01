@@ -107,7 +107,9 @@ static Row windowRows[] = {ACTION("Placement", PLACE),
                            {0}};
 static Row desktopRows[] = {ACTION("Placement", PLACE),
                             SL("Desktop opacity", style.desktopOpacity, 10, 100, "%"),
+#ifndef COMPACT_NATIVE_BACKGROUND
                             SWITCH("Protect icons", style.iconSafe),
+#endif
                             SL("Screen inset", style.desktopMargin, 0, 100, " px"),
                             {0}};
 static Row presetRows[] = {ACTION("Quick setup", SCENE),

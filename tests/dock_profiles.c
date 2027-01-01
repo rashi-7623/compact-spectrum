@@ -438,6 +438,14 @@ static void bgRead(void){
            opt.opacity==83&&style.desktopOpacity==67&&work.paint[STEREO].palette==EMBER&&work.paint[SCOPE].palette==SHARED&&policyMatches(&policyExpected[i])&&bgSlots(12));
     }
     ck("Reset Mono default local, unaffected custom explicit slot records",(resetVisual(&style,SCOPE),work.paint[SCOPE].palette==MONO)&&bgSlots(12));
+    // An old desktop request is recognized, then cleared safely without
+    // renderer creation or altering the saved user placement/presets.
+    WritePrivateProfileStringW(L"Compact",L"desktop",L"1",ini);loadSettings();
+    ck("Legacy desktop ID read but no implicit renderer startup",restoreLock&&!locked);
+    desktopRestoreSavedRequest();save();
+    ck("Persisted Desktop request clears to Window without touching paired extension slots",!restoreLock&&!locked&&
+        GetPrivateProfileIntW(L"Compact",L"desktop",9,ini)==0&&bgWire(L"Compact",L"background2",bgExpected[12])&&bgSlots(12));
+
 }
 
 int main(int argc,char **argv){

@@ -91,7 +91,8 @@ static DTRect rectToDT(RECT r) { return (DTRect){r.left,r.top,r.right,r.bottom};
 static int dockScale(void) { return (int)round(scale*1000); }
 static DTRect dockArea(void) {
     RECT r={0};
-    if (window) GetClientRect(window,&r);
+    if(locked&&monitorRect.right>monitorRect.left&&monitorRect.bottom>monitorRect.top)r=(RECT){0,0,monitorRect.right-monitorRect.left,monitorRect.bottom-monitorRect.top};
+    else if (window) GetClientRect(window,&r);
     if (r.right<8 || r.bottom<8) {
         r.right=max(265,(int)round(opt.width*dpi));
         r.bottom=max(104,(int)round(opt.height*dpi));
