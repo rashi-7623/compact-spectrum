@@ -222,7 +222,7 @@ int main(void) {
     int shared = opt.palette;
     unsigned start = opt.start;
     pickerBegin(WAVEFORM, 1);
-    assert(picker.index == 1 && picker.useMid);
+    assert(gradientDraft.value.stop[picker.index].pos == 500);
     pickerClick(30, 410);
     pickerKey(VK_ESCAPE);
     assert(!picking && !memcmp(&original, &work.paint[WAVEFORM], sizeof original));

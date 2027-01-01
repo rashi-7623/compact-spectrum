@@ -82,7 +82,9 @@ static int drawSpectrum(int l, int t, int width, int height, const double *db, s
         int x = l + i * width / count, sw = l + (i + 1) * width / count - x - px(1);
         int bh = round(height * (bars[i] - opt.floor) / span),
             ph = round(height * (peaks[i] - opt.floor) / span);
-        uint32_t col = style.map ? color(i / (double)max(1, count - 1)) : spectrumColor(bars[i]);
+        int mapped = style.map && !(gradientTarget == CSG_GLOBAL &&
+                     gradientPreviewApplies(SPECTRUM, work.paint[SPECTRUM]));
+        uint32_t col = mapped ? color(i / (double)max(1, count - 1)) : spectrumColor(bars[i]);
         if (col == rgb8(1, 2, 3)) col = rgb8(1, 2, 4);
         if (!paused && (bh > 0 || (hold && ph > 0))) moving = 1;
         if (style.spectrum == 2) {

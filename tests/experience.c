@@ -624,6 +624,7 @@ static void paletteSamples(void) {
     if(!panel)return;
     opt=defaults;style=automatic;work=INITIAL_WORKSPACE;display=FIXED_DISPLAY;
     panelScale=dpi=1;opt.palette=ICE-1;
+    gradientClearAll(); gradientPreviewClose(); gradientOpaque=0;
     BITMAPINFO bi={0};bi.bmiHeader=(BITMAPINFOHEADER){sizeof(BITMAPINFOHEADER),140,-40,1,32,BI_RGB};
     uint32_t *bits=NULL;HBITMAP sample=CreateDIBSection(NULL,&bi,DIB_RGB_COLORS,(void**)&bits,NULL,0);
     HDC oldDC=dc;dc=CreateCompatibleDC(NULL);SelectObject(dc,sample);SetBkMode(dc,TRANSPARENT);
@@ -673,7 +674,8 @@ static void paletteSamples(void) {
            !strcmp(labelText,"Ember map")&&displayedRamp(SPECTROGRAM,0)==ember(0)&&
            displayedRamp(SPECTROGRAM,.5)==ember(.5)&&displayedRamp(SPECTROGRAM,1)==ember(1));
     pickerBegin(SPECTROGRAM,0);
-    int emberDraft=picker.colors[0]==ember(0)&&picker.colors[1]==ember(.5)&&picker.colors[2]==ember(1);
+    int emberDraft=gradientDraft.value.count==7;
+    for(int i=0;i<512;i++)emberDraft&=pickerRampColor(i/511.)==ember(i/511.);
     pickerClose(0);
     expect("Color: Ember spectrogram draft begins from displayed ramp and cancel preserves map",
            emberDraft&&emberMap(SPECTROGRAM));
@@ -701,7 +703,7 @@ static void paletteSamples(void) {
         pickerBegin(SPECTROGRAM,0);
         int desired=local?!reverse:1;
         pickerKey('R');
-        int exact=picker.reverse==desired;
+        int exact=gradientDraft.reverse==desired;
         for(int i=0;i<512;i++){
             double t=i/511.;
             COLORREF wanted=sampleStop(expected,rampIndex(t,desired)/511.,&prior);
@@ -763,36 +765,112 @@ static void paletteSamples(void) {
     expect("Color: legacy Ink IDs migrate only the palette field (all other bytes unchanged)",
            migration&&validWorkspace(legacy)&&!memcmp(&legacy,&expected,sizeof legacy));
     opt.palette=ICE-1;
-    // The picker must preview the exact three-stop draft that Apply will keep,
-    // including auto midpoint and reversed direction. Cancel never applies it.
-    for(int reverse=0;reverse<2;reverse++)for(int mid=0;mid<2;mid++){
+    // Preserve the full seven-stop stock gradient on opening, direction-only
+    // edits and cancellation. Actual color edits retain all stop positions.
+    unsigned cases=0;
+    for(int paint=SIGNAL;paint<INK;paint++)if(paint!=CUSTOM){
+        for(int reverse=0;reverse<2;reverse++){
+            gradientClear(WAVEFORM);
+            work.paint[WAVEFORM]=(Paint){paint,reverse};activePaint=WAVEFORM;
+            Paint prior=work.paint[WAVEFORM];uint32_t actual[512];
+            for(int i=0;i<512;i++)actual[i]=color(i/511.);
+            pickerBegin(WAVEFORM,0);
+            int exact=gradientDraft.value.count==(paint==MONO?2:7);
+            for(int i=0;i<512;i++)exact&=pickerRampColor(i/511.)==actual[i];
+            pickerClose(1);
+            exact&=!memcmp(&prior,&work.paint[WAVEFORM],sizeof prior);
+            expect("Color: stock full-ramp import and unedited Apply exact",exact);
+            cases++;
+        }
+    }
+    for(int reverse=0;reverse<2;reverse++){
+        gradientClear(WAVEFORM);
         work.paint[WAVEFORM]=(Paint){FROST,reverse};activePaint=WAVEFORM;
         Paint prior=work.paint[WAVEFORM];
-        pickerBegin(WAVEFORM,0);picker.colors[0]=rgb8(250,20,60);picker.colors[2]=rgb8(20,200,250);
-        picker.colors[1]=rgb8(15,230,140);picker.useMid=mid;
-        COLORREF draft[5];
-        for(int i=0;i<5;i++)draft[i]=pickerRampColor(i*.25);
+        CsgBank priorBank=gradientBank;uint32_t original[512],preview[512],neighbor[16];
+        for(int i=0;i<512;i++)original[i]=color(i/511.);
+        activePaint=STEREO;
+        for(int i=0;i<16;i++)neighbor[i]=color(i/15.);
+        activePaint=WAVEFORM;pickerBegin(WAVEFORM,0);
+        pickerSetColor(rgb8(250,20,60));
+        pickerAdd(233);pickerSetColor(rgb8(15,230,140));
+        int exact=gradientDraft.value.count==8;
+        for(int i=0;i<512;i++){preview[i]=pickerRampColor(i/511.);exact&=preview[i]==color(i/511.);}
+        exact&=!memcmp(&prior,&work.paint[WAVEFORM],sizeof prior)&&!memcmp(&priorBank,&gradientBank,sizeof priorBank);
+        activePaint=STEREO;for(int i=0;i<16;i++)exact&=neighbor[i]==color(i/15.);
+        activePaint=WAVEFORM;
+        expect("Color: live draft preview exact and affects only target without changing committed records",exact);
         pickerClose(0);
-        expect("Color: picker cancel leaves local palette and orientation unchanged",
-               !memcmp(&prior,&work.paint[WAVEFORM],sizeof prior));
-        pickerBegin(WAVEFORM,0);picker.colors[0]=rgb8(250,20,60);picker.colors[2]=rgb8(20,200,250);
-        picker.colors[1]=rgb8(15,230,140);picker.useMid=mid;
+        exact=!memcmp(&prior,&work.paint[WAVEFORM],sizeof prior)&&!memcmp(&priorBank,&gradientBank,sizeof priorBank);
+        for(int i=0;i<512;i++)exact&=original[i]==color(i/511.);
+        expect("Color: Cancel restores exact old ramp, selection and bank",exact);
+        pickerBegin(WAVEFORM,0);pickerSetColor(rgb8(250,20,60));pickerAdd(233);pickerSetColor(rgb8(15,230,140));
         pickerClose(1);
-        int exact=work.paint[WAVEFORM].palette==CUSTOM&&work.paint[WAVEFORM].reverse==reverse;
-        for(int i=0;i<5;i++)exact&=draft[i]==color(i*.25);
-        expect("Color: local picker draft matches applied ramp with explicit/automatic midpoint",exact);
+        const CsgEntry *e=gradientStored(WAVEFORM);
+        exact=work.paint[WAVEFORM].palette==CUSTOM&&work.paint[WAVEFORM].reverse==reverse&&e&&e->has_stops&&e->gradient.count==8;
+        for(int i=0;i<512;i++)exact&=preview[i]==color(i/511.)&&preview[i]==gradientSwatch(WAVEFORM,work.paint[WAVEFORM],i/511.);
+        expect("Color: arbitrary stop Apply matches full live and selected swatch LUT",exact);
     }
+    // Numeric, pointer, add/delete and direction operations on the new native
+    // picker handlers. Hidden fixture only; no physical pointer injection.
+    work.paint[WAVEFORM]=(Paint){FROST,0};gradientClear(WAVEFORM);
+    pickerBegin(WAVEFORM,1);pickerAdd(235);
+    int countBefore=gradientDraft.value.count;unsigned ix=picker.index;
+    pickerClick(215,130);strcpy(picker.percent,"23.6");
+    int input=pickerApplyInput()&&gradientDraft.value.stop[ix].pos==236;
+    pickerClick(215,130);strcpy(picker.percent,"33.3");
+    input&=!pickerApplyInput()&&gradientDraft.value.stop[ix].pos==236; // duplicate
+    picker.typing=0;pickerUpdatePosition();
+    pickerFlip();
+    int dragX=18+(int)round(449*.75);
+    pickerClick(pickerX(ix),94);pickerMove(dragX,94);pickerRelease();
+    int wanted=1000-(int)round((dragX-18)*1000./449);
+    printf("Reverse drag pixel %d yields canonical %d, expected %d\n",dragX,gradientDraft.value.stop[ix].pos,wanted);
+    input&=gradientDraft.value.stop[ix].pos==wanted;
+    pickerKey(VK_DELETE);
+    input&=gradientDraft.value.count==countBefore-1;
+    pickerSelect(0);pickerKey(VK_DELETE);
+    input&=gradientDraft.value.count==countBefore-1;
+    while(gradientDraft.value.count<16)pickerAddGap();
+    pickerAddGap();
+    input&=gradientDraft.value.count==16&&csg_valid(&gradientDraft.value);
+    expect("Color: stop numeric rejects duplicate, reverse-drag maps correctly, endpoint and sixteen-stop bounds",input);
+    pickerClose(0);
+
+    // Shared custom global orientation XOR local directions; local override stays
+    // independent, and every optional exact stop remains in the global entry.
     work.paint[WAVEFORM]=(Paint){FROST,1};Paint exclusive=work.paint[WAVEFORM];
-    activePaint=MODE_COUNT;pickerBegin(MODE_COUNT,0);
-    picker.colors[0]=rgb8(100,30,20);picker.colors[1]=rgb8(30,220,90);picker.colors[2]=rgb8(170,40,255);
-    picker.useMid=0;COLORREF global[5];for(int i=0;i<5;i++)global[i]=pickerRampColor(i*.25);
-    pickerClose(1);int exact=opt.palette==CUSTOM-1;
-    for(int i=0;i<5;i++)exact&=global[i]==color(i*.25);
-    expect("Color: shared custom preview matches applied ramp and preserves local override",
-           exact&&!memcmp(&exclusive,&work.paint[WAVEFORM],sizeof exclusive));
+    work.paint[STEREO]=(Paint){SHARED,0};
+    activePaint=WAVEFORM;uint32_t local=color(.27);
+    activePaint=MODE_COUNT;pickerBegin(CSG_GLOBAL,0);
+    pickerSetColor(rgb8(100,30,20));pickerAdd(318);pickerSetColor(rgb8(30,220,90));
+    pickerSelect(gradientDraft.value.count-1);pickerSetColor(rgb8(170,40,255));pickerFlip();
+    COLORREF global[512];int exact=1;
+    for(int i=0;i<512;i++)global[i]=pickerRampColor(i/511.);
+    activePaint=STEREO;for(int i=0;i<512;i++)exact&=global[i]==color(i/511.);
+    activePaint=WAVEFORM;exact&=local==color(.27);
+    activePaint=MODE_COUNT;pickerClose(1);
+    exact&=opt.palette==CUSTOM-1&&!memcmp(&exclusive,&work.paint[WAVEFORM],sizeof exclusive);
+    for(int i=0;i<512;i++)exact&=global[i]==color(i/511.);
+    expect("Color: global custom draft and Apply exact for Shared only",exact);
     applyMeterMenu(WAVEFORM,10+SHARED);activePaint=WAVEFORM;
-    expect("Color: restore shared retains reverse and matches shared ramp",
-           !work.paint[WAVEFORM].palette&&work.paint[WAVEFORM].reverse&&color(0)==global[4]&&color(1)==global[0]);
+    const CsgEntry *g=gradientStored(CSG_GLOBAL);
+    expect("Color: shared Custom authored reverse XOR local reverse",
+           g&&g->has_stops&&g->global_reverse&&work.paint[WAVEFORM].palette==SHARED&&
+           work.paint[WAVEFORM].reverse&&color(0)==global[511]&&color(1)==global[0]);
+    // Direction-only edit on Shared keeps its ID, global entry and local XOR.
+    CsgEntry globalCopy=*g;
+    pickerBegin(WAVEFORM,0);pickerFlip();pickerClose(1);
+    expect("Color: Shared direction-only keeps global Custom authored data",
+           work.paint[WAVEFORM].palette==SHARED&&!work.paint[WAVEFORM].reverse&&
+           !memcmp(&globalCopy,gradientStored(CSG_GLOBAL),sizeof globalCopy)&&color(0)==global[0]);
+    paletteLabel(WAVEFORM,labelText,sizeof labelText);
+    pickerBegin(CSG_GLOBAL,0);
+    int reverseLabel=strstr(labelText,"/ Rev")!=NULL&&pickerPosition(picker.index)==0&&
+        picker.index==gradientDraft.value.count-1;
+    pickerClose(0);
+    expect("Color: displayed shared direction label and global Low entry respect XOR/reverse",reverseLabel);
+    gradientClearAll();
     DeleteDC(dc);DeleteObject(sample);dc=oldDC;DestroyWindow(panel);panel=originalPanel;
     opt=defaults;style=automatic;work=INITIAL_WORKSPACE;display=FIXED_DISPLAY;activePaint=MODE_COUNT;
 }

@@ -27,10 +27,6 @@ static AudioHistory audioHistory;
 static const char *paintNames[] = {"Shared", "Signal", "Ice",     "Fire",  "Mono",
                                    "Custom", "Ember",  "Rainbow", "Frost", "Ink"};
 static int activePaint = MODE_COUNT;
-static int paletteId(void) {
-    int local = activePaint < MODE_COUNT ? work.paint[activePaint].palette : SHARED;
-    return effectivePalette((Paint){local});
-}
 static unsigned mixStops(unsigned a, unsigned b, double f) {
     unsigned out = 0;
     for (int s = 0; s < 24; s += 8)
@@ -54,6 +50,11 @@ static unsigned sampleStop(int id, double t, const Paint *paint) {
     int j = min(5, (int)(t * 6));
     return pixelValue(mixStops(ramps[id][j], ramps[id][j + 1], t * 6 - j));
 }
+#include "gradient_runtime.h"
+static int paletteId(void) {
+    Paint p = activePaint < MODE_COUNT ? work.paint[activePaint] : (Paint){SHARED};
+    return gradientPaletteFor(activePaint, p);
+}
 static int rampIndex(double t, int reverse) {
     int index = (int)(unit(t) * 511 + .5);
     return reverse ? 511 - index : index;
@@ -62,15 +63,16 @@ static int rampIndex(double t, int reverse) {
 static uint32_t color(double t) {
     typedef struct {
         int id, light, mid;
-        unsigned a, b, m, lut[512];
+        unsigned a, b, m, lut[512], revision;
         Paint paint;
+        int reverse;
     } Ramp;
     static Ramp cache[MODE_COUNT + 1];
     static const Paint shared = {0};
     const Paint *p = activePaint == MODE_COUNT ? &shared : &work.paint[activePaint];
     int id = paletteId();
     Ramp *v = cache + activePaint;
-    if (v->id != id || v->a != opt.start || v->b != opt.end || v->m != style.mid || v->mid != style.useMid ||
+    if (v->revision != gradientSerial || v->id != id || v->a != opt.start || v->b != opt.end || v->m != style.mid || v->mid != style.useMid ||
         v->light != opt.light || memcmp(&v->paint, p, sizeof *p)) {
         v->id = id;
         v->light = opt.light;
@@ -79,10 +81,12 @@ static uint32_t color(double t) {
         v->m = style.mid;
         v->mid = style.useMid;
         v->paint = *p;
-        for (int i = 0; i < 512; i++)
-            v->lut[i] = sampleStop(id, i / 511., p);
+        v->revision = gradientSerial;
+        const CsgGradient *g = gradientResolve(activePaint, *p, 1, &v->reverse);
+        if (g) csg_bake(g, vivid, v->lut);
+        else for (int i = 0; i < 512; i++) v->lut[i] = sampleStop(id, i / 511., p);
     }
-    return v->lut[rampIndex(t, p->reverse)];
+    return v->lut[rampIndex(t, v->reverse)];
 }
 static uint32_t spectrumColor(double db) { return color((db + display.colorTrim + 84.) / 60.); }
 static uint32_t levelColor(double magnitude) {
@@ -92,6 +96,7 @@ static uint32_t levelColor(double magnitude) {
 static void mapPalette(int id) {
     // Positional mapping is an explicit exception for the rainbow palette.
     opt.palette = id;
+    if (gradientBank.entry[CSG_GLOBAL].used) gradientBind(CSG_GLOBAL, 0);
     if (work.paint[SPECTRUM].palette == SHARED) style.map = id == RAINBOW - 1;
     style.waveColor = id == RAINBOW - 1;
     if (work.paint[SPECTROGRAM].palette == SHARED) style.heatMap = 1;

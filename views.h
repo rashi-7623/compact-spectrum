@@ -107,7 +107,8 @@ static void drawSpectrogram(int l, int t, int w, int h, const double *db, size_t
         double u = unit((db + 96) / 96);
         double fade = unit(u * 1.55);
         opacity[i] = (unsigned)round(256 * fade * fade * (3 - 2 * fade));
-        uint32_t c = (style.heatMap || work.paint[SPECTROGRAM].palette) ? spectrumColor(db) : ember(u);
+        uint32_t c = (style.heatMap || work.paint[SPECTROGRAM].palette ||
+                      gradientPreviewApplies(SPECTROGRAM, work.paint[SPECTROGRAM])) ? spectrumColor(db) : ember(u);
         ink[i] = pixelValue(c);
     }
     for (int row = 0; row < h; row++) {

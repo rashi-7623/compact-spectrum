@@ -62,7 +62,15 @@ static void preset(int save) {
     }
     static Preset p;
     BOOL found = *ini && GetPrivateProfileStructW(L"Presets", slots[slot], &p, sizeof p, ini);
+    static CsgBank slotGradients;
+    memset(&slotGradients, 0, sizeof slotGradients);
+    int gradientStatus = readGradientRecord(ini, L"PresetGradients1", slots[slot], &slotGradients);
     if (save) {
+        if (gradientStatus < 0) {
+            modalMessageBox(panel, L"Preset has unsupported gradient data. It was not replaced.",
+                            L"Compact Spectrum", MB_ICONWARNING);
+            return;
+        }
         if (found && modalMessageBox(panel, L"Replace this preset?", L"Compact Spectrum",
                                  MB_YESNO | MB_DEFBUTTON2) != IDYES)
             return;
@@ -73,6 +81,7 @@ static void preset(int save) {
         p.primary = mode;
         lstrcpyW(p.path, background);
         finishSave(1); // A modal confirmation may have processed other messages.
+        gradientSnapshot(&slotGradients, &opt, &style, &work, 0x1ff);
         WCHAR temp[MAX_PATH];
         int ok = !writer && prepareProfile(temp);
         if (ok) {
@@ -82,6 +91,10 @@ static void preset(int save) {
                  WritePrivateProfileStructW(L"PresetLayout", slots[slot], &layout, sizeof layout, temp) &&
                  WritePrivateProfileStructW(L"PresetDisplay", slots[slot], &display, sizeof display, temp) &&
                  WritePrivateProfileStructW(L"PresetVisuals", slots[slot], &style, sizeof style, temp);
+            if (gradientStatus == 1 || gradientAny(&slotGradients))
+                ok &= writeGradientRecord(temp, L"PresetGradients1", slots[slot], &slotGradients);
+            else if (gradientRecordStatus(temp, L"PresetGradients1", slots[slot]) != 0)
+                ok = 0; // Do not pair new legacy data with concurrently introduced optional data.
             ok = publishProfile(temp, ok);
         }
         if (!ok)
@@ -95,6 +108,11 @@ static void preset(int save) {
         modalMessageBox(panel, L"Save a preset to this slot first.", L"Compact Spectrum", MB_ICONINFORMATION);
         return;
     }
+    if (gradientOpaque && gradientStatus == 1 && gradientAny(&slotGradients)) {
+        modalMessageBox(panel, L"Current profile has unsupported gradient data. This gradient preset was not applied.",
+                        L"Compact Spectrum", MB_ICONWARNING);
+        return;
+    }
     p.path[2047] = 0;
     if (!loadMedia(p.path)) {
         modalMessageBox(panel, L"Background unavailable. Current settings kept.", L"Compact Spectrum",
@@ -102,9 +120,8 @@ static void preset(int save) {
         return;
     }
     Visual v;
-    style = GetPrivateProfileStructW(L"PresetVisuals", slots[slot], &v, sizeof v, ini) && visualValid(v)
-                ? v
-                : automatic;
+    int visualOK = GetPrivateProfileStructW(L"PresetVisuals", slots[slot], &v, sizeof v, ini) && visualValid(v);
+    style = visualOK ? v : automatic;
     opt = p.settings;
     Display saved;
     if (GetPrivateProfileStructW(L"PresetDisplay", slots[slot], &saved, sizeof saved, ini) &&
@@ -127,12 +144,14 @@ static void preset(int save) {
                  : (Arrangement){0};
     options = p.options;
     mode = (MeterMode)p.primary;
-    if (!GetPrivateProfileStructW(L"PresetWorkspace", slots[slot], &work, sizeof work, ini) ||
-        !validWorkspace(work))
-        legacyWorkspace();
+    int workspaceOK = GetPrivateProfileStructW(L"PresetWorkspace", slots[slot], &work, sizeof work, ini) &&
+                      validWorkspace(work);
+    if (!workspaceOK) legacyWorkspace();
     migrateWorkspaceInk(&work);
+    if (gradientStatus != 1) memset(&slotGradients, 0, sizeof slotGradients);
+    gradientAdopt(&slotGradients, (workspaceOK ? 0xff : 0) | (visualOK ? 0x100 : 0));
     changeMode(mode);
-    presetHint = "Preset loaded.";
+    presetHint = gradientStatus < 0 ? "Preset loaded with legacy colors; stored gradient unavailable." : "Preset loaded.";
     fonts();
     appearance();
     resizeMain(opt.width, opt.height);

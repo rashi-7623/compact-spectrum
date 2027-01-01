@@ -49,7 +49,10 @@ static void setValue(Row r, int v) {
     if (tab == TUNE &&
         (r.value == &opt.low || r.value == &opt.high || r.value == &opt.floor || r.value == &opt.ceil))
         resetGraph = 1;
-    if (r.value == &style.heatMap && !v) work.paint[SPECTROGRAM] = (Paint){0};
+    if (r.value == &style.heatMap && !v) {
+        work.paint[SPECTROGRAM] = (Paint){0};
+        gradientClear(SPECTROGRAM);
+    }
     if (r.value == &opt.palette) mapPalette(opt.palette);
     if (tab == COLORS || tab == PLACEMENT) appearance();
     if (tab == PLACEMENT) checkDesktop = 0;
@@ -219,7 +222,8 @@ static int emberMap(int meter) {
 }
 static void paletteLabel(int id, char *text, size_t n) {
     int paint = work.paint[id].palette == INK ? MONO : work.paint[id].palette;
-    const char *reverse = work.paint[id].reverse ? " / Rev" : "";
+    int direction = work.paint[id].reverse ^ (paint == SHARED ? gradientGlobalReverse() : 0);
+    const char *reverse = direction ? " / Rev" : "";
     if (emberMap(id))
         snprintf(text, n, "Ember map");
     else if (paint == SHARED)
@@ -343,7 +347,7 @@ static void paintRow(Row row, int y, int idx) {
         paintRamp(MODE_COUNT, 157, y + 5, 307, 20);
         break;
     case SWATCHES:
-        choiceGroup(y, 3, (const char *[]){"Low", style.useMid ? "Mid" : "+ Mid", "High"}, -1);
+        choiceGroup(y, 3, (const char *[]){"Low", "Stops", "High"}, -1);
         for (int j = 0; j < 3; j++)
             if (j != 1 || style.useMid)
                 pill(pt(166 + 104 * j), pt(y + 8), pt(14), pt(14),
@@ -488,9 +492,9 @@ static const char *panelHint(void) {
     static const struct {
         const char *name, *help;
     } hints[] = {{"Theme", "Choose a light or dark background for the app."},
-                 {"Palette", "Choose a color scheme. Edit opens your custom colors."},
+                 {"Palette", "Choose a color scheme. Edit opens the shared custom gradient."},
                  {"Gradient", "Preview the palette. Choose Edit to customize colors."},
-                 {"Custom colors", "Set the start, optional midpoint and end colors."},
+                 {"Custom colors", "Edit 2-16 color stops. Shared meters preview together."},
                  {"Grid", "Show reference lines behind the graph."},
                  {"Labels on expand", "Show values on hover."},
                  {"Background", "Choose a picture or video behind the graph."},
@@ -593,6 +597,7 @@ static void resetMeter(void) {
     }
     if (tune == WAVEFORM) dynamics.waveInk = BY_FREQUENCY;
     resetVisual(&style, tune);
+    gradientClear(tune);
     resetGraph = 1;
     refresh();
 }
@@ -602,6 +607,7 @@ static void scene(int id) {
     dynamics = DEFAULT_DYNAMICS;
     options = standard;
     work = INITIAL_WORKSPACE;
+    gradientClearAll();
     opt.meters = 0;
     layout = (Arrangement){0};
     changeMode(SPECTRUM);
@@ -642,7 +648,7 @@ static Row primaryMeterRow(int id) {
 }
 // Native string menus keep their OS focus, keyboard, and check marks. A
 // framed bitmap adds the exact palette without changing the system theme.
-static HBITMAP menuRamp(Paint paint) {
+static HBITMAP menuRamp(int meter, Paint paint) {
     int width = max(30, (int)round(dpi * 38)), height = max(12, (int)round(dpi * 14));
     int edge = max(1, (int)round(dpi)), inside = width - edge * 2;
     BITMAPINFO info = {0};
@@ -653,18 +659,17 @@ static HBITMAP menuRamp(Paint paint) {
         if (bitmap) DeleteObject(bitmap);
         return NULL;
     }
-    int id = effectivePalette(paint);
     for (int x = 0; x < width; x++) {
         uint32_t c = x < edge || x >= width - edge ? pixelValue(rampFrame())
-            : pixelValue(sampleStop(id, rampIndex((x - edge) / (double)(inside - 1), paint.reverse) / 511., &paint));
+            : pixelValue(gradientSwatch(meter, paint, (x - edge) / (double)(inside - 1)));
         for (int y = 0; y < height; y++)
             pixels[y * width + x] = 0xff000000 |
                 (y < edge || y >= height - edge ? pixelValue(rampFrame()) : c);
     }
     return bitmap;
 }
-static void attachMenuRamp(HMENU menu, Paint paint) {
-    HBITMAP bitmap = menuRamp(paint);
+static void attachMenuRamp(HMENU menu, int meter, Paint paint) {
+    HBITMAP bitmap = menuRamp(meter, paint);
     if (!bitmap) return;
     MENUITEMINFOA info = {.cbSize = sizeof info, .fMask = MIIM_BITMAP, .hbmpItem = bitmap};
     if (!SetMenuItemInfoA(menu, GetMenuItemCount(menu) - 1, TRUE, &info)) DeleteObject(bitmap);
@@ -692,20 +697,21 @@ static HMENU createPaintMenu(int id) {
         if (AppendMenuA(menu, MF_STRING | (p->palette == i && !emberMap(id) ? MF_CHECKED : 0),
                         10 + i, i == SHARED ? shared : paintNames[i])) {
             Paint preview = selectPaint(id, *p, i, 0);
-            attachMenuRamp(menu, preview);
+            attachMenuRamp(menu, id, preview);
         }
     }
     // The editor owns orientation and color changes; never toggle from this menu.
     HMENU custom = CreatePopupMenu();
-    AppendMenuA(custom, MF_STRING, 30, p->reverse ? "Start (right)..." : "Start...");
-    AppendMenuA(custom, MF_STRING, 31, "Middle...");
-    AppendMenuA(custom, MF_STRING, 32, p->reverse ? "End (left)..." : "End...");
+    int direction = emberMap(id) ? 0 : p->reverse ^ (p->palette == SHARED ? gradientGlobalReverse() : 0);
+    AppendMenuA(custom, MF_STRING, 30, direction ? "Start (right)..." : "Start...");
+    AppendMenuA(custom, MF_STRING, 31, "Stops...");
+    AppendMenuA(custom, MF_STRING, 32, direction ? "End (left)..." : "End...");
     AppendMenuA(menu, MF_POPUP | (p->palette == CUSTOM ? MF_CHECKED : 0), (UINT_PTR)custom, "Edit gradient");
-    if (p->palette == CUSTOM) attachMenuRamp(menu, *p);
+    if (p->palette == CUSTOM) attachMenuRamp(menu, id, *p);
     if (id == WAVEFORM) {
         AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
-        if (AppendMenuA(menu, MF_STRING, 3, "Rainbow by tone")) attachMenuRamp(menu, (Paint){RAINBOW, 1});
-        if (AppendMenuA(menu, MF_STRING, 4, "White bass / violet highs")) attachMenuRamp(menu, (Paint){FROST});
+        if (AppendMenuA(menu, MF_STRING, 3, "Rainbow by tone")) attachMenuRamp(menu, id, (Paint){RAINBOW, 1});
+        if (AppendMenuA(menu, MF_STRING, 4, "White bass / violet highs")) attachMenuRamp(menu, id, (Paint){FROST});
     }
     return menu;
 }
@@ -747,10 +753,10 @@ static void focusSetting(const int *value, int kind) {
 }
 static int applyMeterMenu(int id, int cmd) {
     if ((unsigned)id >= MODE_COUNT) return 0;
-    Paint *p = &work.paint[id];
-    if (cmd >= 10 && cmd < 10 + INK) *p = selectPaint(id, *p, cmd - 10, 0);
+    if (picking && ((cmd >= 10 && cmd < 10 + INK) || cmd == 3 || cmd == 4)) return 0;
+    if (cmd >= 10 && cmd < 10 + INK) gradientSelect(id, cmd - 10, 0);
     else if ((cmd == 3 || cmd == 4) && id == WAVEFORM) {
-        *p = selectPaint(id, *p, cmd == 3 ? RAINBOW : FROST, 1);
+        gradientSelect(id, cmd == 3 ? RAINBOW : FROST, 1);
         dynamics.waveInk = cmd == 3 ? BY_BRIGHTNESS : BY_FREQUENCY;
     } else if (cmd == 5 && id == LEVELS) fastLevelResponse();
     else if (cmd == 6) equalize();
@@ -867,6 +873,7 @@ static void panelClick(int x, int y) {
             mode = SCOPE;
             layout = (Arrangement){0};
             work = INITIAL_WORKSPACE;
+            gradientClearAll();
             opt = defaults;
             display = FIXED_DISPLAY;
             options = studio;
@@ -930,8 +937,10 @@ static void panelClick(int x, int y) {
         opt.meters = 1;
         layout = (Arrangement){.shape = ACROSS, .horizontal = {477, 523}};
         work.tail[0] = work.tail[1] = 0;
-        work.paint[WAVEFORM] = (Paint){RAINBOW, 1};
-        work.paint[LONG_TRACE] = (Paint){MONO};
+        gradientClear(WAVEFORM);
+        gradientClear(LONG_TRACE);
+        gradientSelect(WAVEFORM, RAINBOW, 1);
+        gradientSelect(LONG_TRACE, MONO, 1);
         work.traceMs = 150;
         work.traceGain = 100;
         work.traceChannel = 0;

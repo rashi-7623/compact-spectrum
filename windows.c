@@ -66,6 +66,7 @@ typedef struct {
 static Dock dock = {.depth = 180};
 static int applyingDock;
 static WCHAR background[2048];
+#include "gradient_io.h"
 // One immutable snapshot per save. The UI never waits for profile I/O except at exit.
 static struct {
     Settings settings;
@@ -73,6 +74,8 @@ static struct {
     Options options;
     Arrangement arrangement;
     Workspace workspace;
+    CsgBank gradients;
+    int writeGradients;
     Dock dock;
     Dynamics dynamics;
     Visual style;
@@ -141,6 +144,7 @@ static DWORD WINAPI storeProfile(void *unused) {
     ok &= WRITE(L"dock1", dock);
     ok &= WRITE(L"options1", options);
     ok &= WRITE(L"workspace1", workspace);
+    if (pending.writeGradients) ok &= writeGradientRecord(temp, L"Compact", L"gradient1", &pending.gradients);
     ok &= WRITE(L"arrangement1", arrangement);
     ok &= WritePrivateProfileStringW(L"Compact", L"desktop", pending.locked ? L"1" : L"0", temp);
     if (pending.locked) ok &= WRITE(L"monitor", monitor);
@@ -158,6 +162,7 @@ static void finishSave(int wait) {
     CloseHandle(writer);
     writer = NULL;
     saveFailed = !ok;
+    if (ok && pending.writeGradients) gradientRecordKnown = 1;
     if (!ok) {
         dirty = 1;
         saveAt = GetTickCount64() + 2000;
@@ -175,6 +180,8 @@ static void saveSettings(void) {
     pending.options = options;
     pending.workspace = work;
     migrateWorkspaceInk(&pending.workspace);
+    gradientSnapshot(&pending.gradients, &pending.settings, &pending.style, &pending.workspace, 0x1ff);
+    pending.writeGradients = !gradientOpaque && (gradientRecordKnown || gradientAny(&pending.gradients));
     pending.arrangement = layout;
     pending.display = display;
     pending.mode = mode;
@@ -187,10 +194,13 @@ static void saveSettings(void) {
     writer = CreateThread(NULL, 0, storeProfile, NULL, 0, NULL);
     if (!writer) {
         dirty = saveFailed = !storeProfile(NULL);
+        if (!saveFailed && pending.writeGradients) gradientRecordKnown = 1;
         saveAt = GetTickCount64() + 2000;
     }
 }
 static void loadSettings(void) {
+    gradientClearAll();
+    gradientOpaque = gradientRecordKnown = 0;
     opt = defaults;
     mode = SCOPE;
     options = studio;
@@ -209,16 +219,17 @@ static void loadSettings(void) {
     if ((unsigned)mode >= MODE_COUNT) mode = 0;
     Settings v;
     Options o;
-    if (GetPrivateProfileStructW(L"Compact", L"settings1", &v, sizeof v, ini) && validSettings(v)) opt = v;
+    int settingsOK = GetPrivateProfileStructW(L"Compact", L"settings1", &v, sizeof v, ini) && validSettings(v);
+    if (settingsOK) opt = v;
     if (GetPrivateProfileStructW(L"Compact", L"options1", &o, sizeof o, ini) && validOptions(o)) options = o;
     Arrangement restoredLayout;
     if (GetPrivateProfileStructW(L"Compact", L"arrangement1", &restoredLayout, sizeof restoredLayout, ini) &&
         validLayout(restoredLayout))
         layout = restoredLayout;
     Visual restored;
-    if (GetPrivateProfileStructW(L"Compact", L"visual1", &restored, sizeof restored, ini) &&
-        visualValid(restored))
-        style = restored;
+    int visualOK = GetPrivateProfileStructW(L"Compact", L"visual1", &restored, sizeof restored, ini) &&
+                   visualValid(restored);
+    if (visualOK) style = restored;
     Display saved;
     if (GetPrivateProfileStructW(L"Compact", L"display1", &saved, sizeof saved, ini) && displayValid(saved))
         display = saved;
@@ -243,13 +254,21 @@ static void loadSettings(void) {
     if (GetPrivateProfileStructW(L"Compact", L"animation1", &motion, sizeof motion, ini) &&
         (unsigned)motion <= 2)
         animationMode = motion;
-    if (!GetPrivateProfileStructW(L"Compact", L"workspace1", &work, sizeof work, ini) ||
-        !validWorkspace(work)) {
+    int workspaceOK = GetPrivateProfileStructW(L"Compact", L"workspace1", &work, sizeof work, ini) &&
+                      validWorkspace(work);
+    if (!workspaceOK) {
         legacyWorkspace();
         if (dynamics.peakMs == 35) dynamics.peakMs = 10;
         changed();
     }
     migrateWorkspaceInk(&work);
+    static CsgBank loaded;
+    memset(&loaded, 0, sizeof loaded);
+    int gradientStatus = readGradientRecord(ini, L"Compact", L"gradient1", &loaded);
+    gradientOpaque = gradientStatus < 0;
+    gradientRecordKnown = gradientStatus == 1;
+    if (gradientRecordKnown)
+        gradientAdopt(&loaded, (workspaceOK ? 0xff : 0) | (settingsOK && visualOK ? 0x100 : 0));
     hold = opt.peak;
     pin = opt.pinned;
 }

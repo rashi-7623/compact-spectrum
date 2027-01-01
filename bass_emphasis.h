@@ -85,7 +85,7 @@ static inline void stampBass(AudioHistory *h, const double *db, size_t n, unsign
     bassState.marked = h->total;
 }
 static uint32_t candidateWaveInk(double hz, double level, double position, double bass, double depth) {
-    if (activePaint != WAVEFORM || !waveBassApplicable())
+    if (activePaint != WAVEFORM || paletteId() != RAINBOW || !waveBassApplicable())
         return waveInk(hz, level, position);
     double pitch = unit(log(fmax(20., hz) / 20.) / log(1000.));
     double cold = .45 + .18 * pitch;
