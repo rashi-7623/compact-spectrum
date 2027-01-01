@@ -1239,7 +1239,8 @@ static void videoApertureChecks(void) {
     a.OffsetX.fract=1;IMFMediaType_SetBlob(t,&MF_MT_MINIMUM_DISPLAY_APERTURE,(UINT8*)&a,sizeof a);
     r=videoAperture(t,640,368);expect("Media: fractional offsets use integral fallback",EqualRect(&r,&active));
     IMFMediaType_Release(t);
-    opt=defaults;opt.clear=0;
+    opt=defaults;opt.clear=0;locked=0;
+    setBackgroundValues((E2Background){50,100},0);
     // The renderer only uses the reader pointer to distinguish video from stills.
     media=(Media){.w=8,.h=8,.reader=(IMFSourceReader*)1,.aperture={2,1,6,5}};
     media.pixels=calloc(64,4);
@@ -1255,7 +1256,7 @@ static void videoApertureChecks(void) {
         for(int y=0;y<4;y++)for(int x=0;x<4;x++){
             uint32_t got=bits[y*4+x],raw=((uint32_t*)media.pixels)[(y+1)*8+x+2];
             for(int c=0;c<3;c++)
-                exact &= abs((int)((got>>(8*c))&255)-(int)((((raw>>(8*c))&255)*185+127)/255))<=1;
+                exact &= abs((int)((got>>(8*c))&255)-(int)((((raw>>(8*c))&255)+1)/2))<=1;
         }
     }
     expect("Media: actual painter uses correct top-down x/y aperture pixels",exact);

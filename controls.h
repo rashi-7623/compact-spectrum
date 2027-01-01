@@ -88,6 +88,10 @@ static Row colorRows[] = {
     ACTION("Current palette", GRADIENT),
     SL("Color trim", display.colorTrim, -24, 24, " dB"),
     ACTION("Background", MEDIA),
+#ifdef COMPACT_NATIVE_BACKGROUND
+    SL("Darkness", backgroundDarkness, 0, 100, "%"),
+    SL("Media opacity", backgroundOpacity, 0, 100, "%"),
+#endif
     PICK("UI motion", animationMode, 3, "System", "On", "Off"),
     {0}};
 static Row windowRows[] = {ACTION("Placement", PLACE),

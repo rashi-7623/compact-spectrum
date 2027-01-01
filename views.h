@@ -118,13 +118,13 @@ static void drawSpectrogram(int l, int t, int w, int h, const double *db, size_t
             int i = src[((x + 1) * W - 1) / w];
             unsigned alpha = opacity[i];
             if (!alpha) continue;
-            if (dest[x] == 0x010203) {
+            if (transparentPlotPixel(dest[x])) {
                 // A color-keyed desktop can only show or hide each pixel.
-                if (alpha >= 48) dest[x] = tint(ink[i], 96 + alpha * 160 / 256);
+                if (alpha >= 48) dest[x] = solidPlotPixel(tint(ink[i], 96 + alpha * 160 / 256));
             } else if (alpha == 256)
-                dest[x] = ink[i];
+                dest[x] = solidPlotPixel(ink[i]);
             else
-                dest[x] = tint(ink[i], alpha) + tint(dest[x], 256 - alpha);
+                dest[x] = solidPlotPixel(tint(ink[i], alpha) + tint(dest[x], 256 - alpha));
         }
     }
 }
@@ -173,6 +173,10 @@ static void drawStereo(int l, int t, int w, int h, uint32_t grid, const double *
     }
     int phase = (traceEnd % stride + first % stride + stride - traceFrames % stride) % stride;
     int size = style.stereoPoint;
+#ifdef COMPACT_NATIVE_BACKGROUND
+    MonoTiles *mono=&monoTiles[STEREO];static MonoDot dots[2500];int dotsCount=0;
+    int adaptive=monoFrameActive&&mono->enabled&&monoApplicable(STEREO);
+#endif
     for (int i = first + (stride - phase) % stride; i < end; i += stride) {
         double a = trace[2 * i], b = trace[2 * i + 1], level = fmax(fabs(a), fabs(b));
         if (level < 1e-6) continue;
@@ -191,14 +195,26 @@ static void drawStereo(int l, int t, int w, int h, uint32_t grid, const double *
         double life = (i - end + span + 1.) / span;
         unsigned alpha = round(255 * life * (1.45 - .45 * life));
         if (!alpha) continue;
+#ifdef COMPACT_NATIVE_BACKGROUND
+        if(adaptive){
+            if(dotsCount<2500)dots[dotsCount++]=(MonoDot){left,top,size,alpha};
+            continue;
+        }
+#endif
         uint32_t ink = pixelValue(levelColor(level));
         for (int py = max(t, top); py < min(t + h, top + size); py++) {
             uint32_t *row = plot.data + (size_t)py * plot.stride;
             for (int j = max(l, left); j < min(l + w, left + size); j++)
-                row[j] = row[j] == 0x010203 ? (alpha < 32 ? row[j] : tint(ink, alpha))
-                                            : tint(ink, alpha) + tint(row[j], 256 - alpha);
+                row[j] = transparentPlotPixel(row[j]) ? (alpha < 32 ? row[j] : solidPlotPixel(tint(ink, alpha)))
+                                            : solidPlotPixel(tint(ink, alpha) + tint(row[j], 256 - alpha));
         }
     }
+#ifdef COMPACT_NATIVE_BACKGROUND
+    if(adaptive){
+        if(mono->anyHalo)for(int i=0;i<dotsCount;i++)monoDotHalo(mono,dots[i]);
+        for(int i=0;i<dotsCount;i++)monoDotCore(mono,dots[i]);
+    }
+#endif
     if (expanded && opt.labels && h >= px(44) && w >= px(160)) {
         sprintf(text, "L     /     R      Correlation  %+.2f", corr);
         caption(x, t + h - px(16), 0, DIM, text, CENTER_TEXT);
@@ -224,6 +240,9 @@ static double levelPosition(double db) {
     return pow(unit(1 - adjusted / style.rmsFloor), strength);
 }
 static void drawLevels(int l, int t, int w, int h, uint32_t grid, const double *peak, const double *rms) {
+#ifdef COMPACT_NATIVE_BACKGROUND
+    (void)grid; // Empty track inherits the actual background.
+#endif
     static double rmsDb[2] = {-120, -120}, markerDb[2] = {-120, -120}, last;
     double dt = fmin(250., fmax(0., frameTime - last));
     int init = !last || frameTime - last > 500 || resetGraph;
@@ -252,7 +271,9 @@ static void drawLevels(int l, int t, int w, int h, uint32_t grid, const double *
         double amount = levelPosition(rmsDb[c] + liveDb);
         peakDb = fmin(0., markerDb[c] + liveDb);
         int fill = round(height * amount);
+#ifndef COMPACT_NATIVE_BACKGROUND
         plotBox(x - bar / 2, t, bar, height, grid);
+#endif
         for (int i = 0; i < fill; i += step) {
             int size = min(fill - i, max(1, step - 1));
             uint32_t ink = barInk((i + size) / (double)height, amount);
@@ -260,6 +281,15 @@ static void drawLevels(int l, int t, int w, int h, uint32_t grid, const double *
         }
         if (style.rmsPeaks && levelPosition(peakDb) > 0) {
             int marker = round((height - 2) * (1 - levelPosition(peakDb)));
+#ifdef COMPACT_NATIVE_BACKGROUND
+            MonoTiles *actual=&monoTiles[LEVELS];
+            if(monoFrameActive&&actual->enabled){
+                Vertex a[2]={{x-bar/2-1,t+marker},{x-bar/2+bar,t+marker}};
+                Vertex b[2]={{a[0].x,a[0].y+1},{a[1].x,a[1].y+1}};
+                if(actual->anyHalo){monoStrokePass(actual,a,2,1);monoStrokePass(actual,b,2,1);}
+                monoStrokePass(actual,a,2,0);monoStrokePass(actual,b,2,0);
+            }else
+#endif
             plotBox(x - bar / 2 - 1, t + marker, bar + 2, 2, WHITE);
         }
         if (labels) {
@@ -292,7 +322,12 @@ static void drawScope(int l, int t, int w, int h, uint32_t grid, const double *p
     lag = min(lag, traceFrames - len);
     int start = scopeStart(trace, traceFrames - lag, len, style.scopeChannel == 2, style.scopeTrigger);
     if (opt.grid) plotBox(l, y, w, 1, grid);
+#ifdef COMPACT_NATIVE_BACKGROUND
+    static Vertex lines[2][8192];int nonzero[2]={0};
+    MonoTiles *mono=&monoTiles[SCOPE];int adaptive=monoFrameActive&&mono->enabled&&monoApplicable(SCOPE);
+#else
     static Vertex line[8192];
+#endif
     int layers = style.scopeChannel == 0 || style.scopeChannel == 4 ? 2 : 1;
     static Zoom zoom;
     double high = style.scopeChannel == 1   ? peak[0]
@@ -315,20 +350,35 @@ static void drawScope(int l, int t, int w, int h, uint32_t grid, const double *p
         amplitude /= fmax(1., maxSample * gain * .30 / .48);
     }
     for (int k = 0; k < layers; k++) {
+#ifdef COMPACT_NATIVE_BACKGROUND
+        Vertex *line=lines[k];
+#endif
         int c = style.scopeChannel == 2 ? 1 : k;
         for (int i = 0; i < len; i++) {
             const double *pair = trace + 2 * (start + i);
             double z = style.scopeChannel == 3 ? (pair[0] + pair[1]) * .5 : pair[c];
             if (style.scopeChannel == 4) z = (c ? -1 : 1) * fabs(z);
+#ifdef COMPACT_NATIVE_BACKGROUND
+            nonzero[k]|=fabs(z)>1e-6;
+#endif
             double height = display.live ? amplitude * z : h * fixedScopeExtent(z * gain);
             line[i] = (Vertex){l + i * (w - 1) / (len - 1), y - round(height)};
         }
+#ifdef COMPACT_NATIVE_BACKGROUND
+        if(adaptive)continue;
+#endif
         if (paletteId() == RAINBOW) {
             for (int i = 1; i < len; i++)
                 plotStroke(line + i - 1, 2, color(i / (double)(len - 1)), 1);
         } else
             plotStroke(line, len, levelColor(style.scopeChannel == 3 ? high : peak[c]), 1);
     }
+#ifdef COMPACT_NATIVE_BACKGROUND
+    if(adaptive){
+        if(mono->anyHalo)for(int k=0;k<layers;k++)if(nonzero[k])monoStrokePass(mono,lines[k],len,1);
+        for(int k=0;k<layers;k++)if(nonzero[k])monoStrokePass(mono,lines[k],len,0);
+    }
+#endif
 }
 // Show signed sample extrema, not a mirrored envelope. Preserve narrow
 // transients even when hundreds of samples collapse into one screen column.

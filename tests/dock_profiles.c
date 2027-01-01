@@ -5,11 +5,12 @@
 #include <windows.h>
 #include <stdint.h>
 #include <stdio.h>
-static volatile LONG failTree,failGradient,failPolicy,failMove,failFlush;
+static volatile LONG failTree,failGradient,failPolicy,failBackground,failMove,failFlush;
 static BOOL WINAPI testWrite(LPCWSTR s,LPCWSTR k,LPVOID p,UINT n,LPCWSTR f){
     if((!wcscmp(k,L"tree2")||!wcscmp(s,L"PresetTrees2"))&&InterlockedExchange(&failTree,0))return FALSE;
     if((!wcscmp(k,L"gradient1")||!wcscmp(s,L"PresetGradients1"))&&InterlockedExchange(&failGradient,0))return FALSE;
     if((!wcscmp(k,L"dockPolicy1")||!wcscmp(s,L"PresetDockPolicy1"))&&InterlockedExchange(&failPolicy,0))return FALSE;
+    if((!wcscmp(k,L"background2")||!wcscmp(s,L"PresetBackground2"))&&InterlockedExchange(&failBackground,0))return FALSE;
     return WritePrivateProfileStructW(s,k,p,n,f);
 }
 static BOOL WINAPI testMove(LPCWSTR a,LPCWSTR b,DWORD f){
@@ -349,10 +350,101 @@ static void policyHiddenRead(void){
     ck("Other meter does not remove visible manual bit after restart",dt_w(dockGeom.plot[WAVEFORM])==77&&
        dockPolicy.manual&(1u<<WAVEFORM));
 }
+static E2Background bgExpected[13];
+static int bgEqual(E2Background a,E2Background b){return a.darkness==b.darkness&&a.opacity==b.opacity;}
+static E2Background bgSeed(int i){return (E2Background){(i*13+17)%101,(i*31+50)%101};}
+static int bgWire(LPCWSTR s,LPCWSTR k,E2Background expected){
+    E2Background v;return readBackgroundRecord(ini,s,k,&v)==E2_KNOWN&&bgEqual(v,expected);
+}
+static int bgSlots(int count){
+    for(int i=0;i<count;i++)if(!bgWire(L"PresetBackground2",slots[i],bgExpected[i]))return 0;
+    return policySlots(count);
+}
+static void bgFixture(int i){
+    policyFixture(i,i%2);setBackgroundValues(bgSeed(i),1);
+    // Explicitly chosen local and inherited palettes must survive.
+    work.paint[STEREO]=(Paint){EMBER};work.paint[SCOPE]=(Paint){SHARED};
+    opt.opacity=83;style.desktopOpacity=67;
+}
+static void bgWrite(void){
+    ck("New profile default Mono and 50/100",backgroundRecord==E2_MISSING&&bgEqual(backgroundValues(),e2_defaults())&&
+        work.paint[STEREO].palette==MONO&&work.paint[SCOPE].palette==MONO);
+    // Legacy existing settings without Workspace or optional record.
+    WritePrivateProfileStringW(L"Foreign",L"keep",L"unchanged",ini);
+    loadSettings();
+    ck("Legacy no Workspace preserves inherited scope/stereo",work.paint[STEREO].palette==SHARED&&work.paint[SCOPE].palette==SHARED);
+    opt.zoom=81;save();E2Background absent;
+    ck("Legacy mere save does not create background optional data",readBackgroundRecord(ini,L"Compact",L"background2",&absent)==E2_MISSING);
+    for(int i=0;i<12;i++){
+        bgFixture(i);bgExpected[i]=bgSeed(i);slot=i;preset(1);policySnapshot(&policyExpected[i]);
+        ck("Slot BGD1+DTR2/DTP1/CSG1 pair with palette and opacity",bgSlots(i+1)&&foreign());
+    }
+    bgFixture(12);bgExpected[12]=bgSeed(12);save();policySnapshot(&policyExpected[12]);
+    ck("Normal current atomic four extension record",!dirty&&!saveFailed&&bgWire(L"Compact",L"background2",bgExpected[12])&&
+       policyBytes(L"Compact",L"dockPolicy1",policyExpected[12].policy)&&treeWire(L"Compact",L"tree2",&dockTree)&&gradWire(L"Compact",L"gradient1"));
+    uint64_t before=hashFile();
+    bgFixture(17);failBackground=1;save();
+    ck("Normal BGD1 partial failure leaves all bytes old and retry dirty",dirty&&saveFailed&&hashFile()==before&&bgSlots(12));
+    failTree=1;save();ck("Normal DTR2 partial failure does not publish new BGD1",dirty&&saveFailed&&hashFile()==before);
+    failPolicy=1;save();ck("Normal DTP1 partial failure does not publish new BGD1",dirty&&saveFailed&&hashFile()==before);
+    failGradient=1;save();ck("Normal CSG1 partial failure does not publish new BGD1",dirty&&saveFailed&&hashFile()==before);
+    failFlush=1;save();ck("Normal flush failure exact rollback",dirty&&saveFailed&&hashFile()==before);
+    failMove=1;save();ck("Normal replace failure exact rollback",dirty&&saveFailed&&hashFile()==before);
+    bgFixture(12);save();ck("Normal latest retry exact",!dirty&&!saveFailed&&bgWire(L"Compact",L"background2",bgExpected[12])&&bgSlots(12));
+    before=hashFile();bgFixture(17);slot=3;failBackground=1;preset(1);
+    ck("Preset BGD1 fault preserves all 12 records and old active data",hashFile()==before&&bgSlots(12));
+    failTree=1;preset(1);ck("Preset DTR2 fault leaves BGD1 old",hashFile()==before&&bgSlots(12));
+    failPolicy=1;preset(1);ck("Preset DTP1 fault leaves BGD1 old",hashFile()==before&&bgSlots(12));
+    failGradient=1;preset(1);ck("Preset CSG1 fault leaves BGD1 old",hashFile()==before&&bgSlots(12));
+    failMove=1;preset(1);ck("Preset replace failure leaves all slots intact",hashFile()==before&&bgSlots(12));
+    bgFixture(3);preset(1);ck("Preset retry exact",bgSlots(12));
+    uint8_t bad[E2_RECORD_SIZE]={'B','G','D','9',16,33,0,0},read[E2_RECORD_SIZE];
+    WritePrivateProfileStructW(L"Compact",L"background2",bad,sizeof bad,ini);loadSettings();opt.zoom=82;save();
+    ck("Unknown future normal BGD kept with safe 50/100",backgroundRecord==E2_OPAQUE&&bgEqual(backgroundValues(),e2_defaults())&&
+        GetPrivateProfileStructW(L"Compact",L"background2",read,sizeof read,ini)&&!memcmp(bad,read,sizeof bad));
+    slot=1;before=hashFile();preset(1);preset(0);
+    ck("Unknown normal refuses destructive preset replacement/apply",hashFile()==before&&backgroundRecord==E2_OPAQUE);
+    WritePrivateProfileStringW(L"Compact",L"background2",L"~",ini);loadSettings();save();
+    WCHAR str[8];GetPrivateProfileStringW(L"Compact",L"background2",L"",str,8,ini);
+    ck("Literal sentinel kept, not mistaken for absent",backgroundRecord==E2_OPAQUE&&!wcscmp(str,L"~"));
+    WritePrivateProfileStringW(L"Compact",L"background2",NULL,ini);loadSettings();
+    ck("Missing record defaults and editable",backgroundRecord==E2_MISSING&&bgEqual(backgroundValues(),e2_defaults()));
+    WritePrivateProfileStructW(L"PresetBackground2",slots[7],bad,sizeof bad,ini);slot=7;before=hashFile();preset(0);
+    ck("Future slot uses display-safe defaults, raw slot stays",hashFile()==before&&bgEqual(backgroundValues(),e2_defaults())&&
+        GetPrivateProfileStructW(L"PresetBackground2",slots[7],read,sizeof read,ini)&&!memcmp(bad,read,sizeof bad));
+    preset(1);ck("Future slot cannot be overwritten",hashFile()==before);
+    e2_encode(bgExpected[7],E2_KNOWN,read,sizeof read);
+    WritePrivateProfileStructW(L"PresetBackground2",slots[7],read,sizeof read,ini);
+    ck("All twelve four-extension records retained",bgSlots(12));
+    bgFixture(12);save();policySnapshot(&policyExpected[12]);
+    // Read-only exclusive sharing failure must not be classified as absent.
+    HANDLE exclusive=CreateFileW(ini,GENERIC_READ,0,NULL,OPEN_EXISTING,0,NULL);
+    if(exclusive!=INVALID_HANDLE_VALUE){
+        ck("Inaccessible profile optional state is OPAQUE",readBackgroundRecord(ini,L"Compact",L"background2",&absent)==E2_OPAQUE);
+        CloseHandle(exclusive);
+    }else ck("Inaccessible profile fixture",0);
+    FILE *f=fopen("background-expected.bin","wb");
+    ck("Independent-process exact oracle",f&&fwrite(bgExpected,sizeof bgExpected,1,f)==1&&fwrite(policyExpected,sizeof policyExpected,1,f)==1);
+    if(f)fclose(f);
+}
+static void bgRead(void){
+    FILE *f=fopen("background-expected.bin","rb");
+    ck("New process exact oracle",f&&fread(bgExpected,sizeof bgExpected,1,f)==1&&fread(policyExpected,sizeof policyExpected,1,f)==1);if(f)fclose(f);
+    SetWindowPos(window,NULL,0,0,1747,795,SWP_NOZORDER|SWP_NOMOVE|SWP_NOACTIVATE);fonts();arrange(1747,795);
+    ck("Fresh normal load exact D/O, both whole alpha, explicit palettes",backgroundRecord==E2_KNOWN&&bgEqual(backgroundValues(),bgExpected[12])&&
+        opt.opacity==83&&style.desktopOpacity==67&&work.paint[STEREO].palette==EMBER&&work.paint[SCOPE].palette==SHARED&&policyMatches(&policyExpected[12]));
+    for(int i=0;i<12;i++){slot=i;preset(0);SetWindowPos(window,NULL,0,0,1747,795,SWP_NOZORDER|SWP_NOMOVE|SWP_NOACTIVATE);arrange(1747,795);
+        ck("Fresh process slot exact D/O, whole alpha, local/shared choices, DTR2/DTP1",bgEqual(backgroundValues(),bgExpected[i])&&
+           opt.opacity==83&&style.desktopOpacity==67&&work.paint[STEREO].palette==EMBER&&work.paint[SCOPE].palette==SHARED&&policyMatches(&policyExpected[i])&&bgSlots(12));
+    }
+    ck("Reset Mono default local, unaffected custom explicit slot records",(resetVisual(&style,SCOPE),work.paint[SCOPE].palette==MONO)&&bgSlots(12));
+}
+
 int main(int argc,char **argv){
     if(argc!=2||!init())return 3;
     if(!strcmp(argv[1],"write"))writePhase();else if(!strcmp(argv[1],"read"))readPhase();
     else if(!strcmp(argv[1],"policy-write"))policyWrite();else if(!strcmp(argv[1],"policy-read"))policyRead();
+    else if(!strcmp(argv[1],"background-write"))bgWrite();else if(!strcmp(argv[1],"background-read"))bgRead();
     else if(!strcmp(argv[1],"hidden-write"))policyHiddenWrite();else if(!strcmp(argv[1],"hidden-read"))policyHiddenRead();else return 3;
     printf("%d dock profile checks, %d failures\n",checks,bad);return bad!=0;
 }

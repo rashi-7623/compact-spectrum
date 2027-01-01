@@ -111,5 +111,8 @@ static int prevCount, displayRate;
 static int bin(double f, size_t n) { return max(1, min((int)n - 1, (int)round(f * 2 * n / displayRate))); }
 #include "dynamics.h"
 #include "bass_emphasis.h"
+#ifdef COMPACT_NATIVE_BACKGROUND
+#include "mono_render.h"
+#endif
 #include "views.h"
 #include "spectrum.h"

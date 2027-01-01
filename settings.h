@@ -39,6 +39,7 @@ static void setValue(Row r, int v) {
     if (!r.value || !rowEnabled(r)) return;
     if(r.value==&layout.shape){setDockShape(clamp(v,r.min,r.max));refresh();return;}
     *r.value = clamp(v, r.min, r.max);
+    if(backgroundRow(r))backgroundEdited=1;
     if (r.value == &display.waveLinear || r.value == &display.live) {
         measureSheet();
         resetGraph = 1;
@@ -394,6 +395,7 @@ static const char *panelHint(void) {
                                      "Save a layout and its meter settings in one of twelve slots.",
                                      "Point to a control for help."};
     if (editing >= 0) return "Enter applies; Esc or scrolling cancels the edit.";
+    if(tab==COLORS&&backgroundRecord==E2_OPAQUE)return "Stored background controls are unsupported and kept unchanged.";
     if(dockOpaque&&(tab==METERS||tab==LAYOUT))return "Stored layout is unsupported; layout edits are disabled.";
     if(dockPolicyOpaque&&(tab==METERS||tab==LAYOUT))return "Stored view policy kept. Basic layout editing is available.";
     if (i < 0 || i >= rowCount()) {
@@ -430,6 +432,8 @@ static const char *panelHint(void) {
                : *background ? "Enter chooses a file. Press Right to select Remove."
                              : "Press Enter to choose a background picture or video.";
     if (r.kind == STREAM) return "Show two wide waveforms with a slim stereo meter between them.";
+    if(r.value==&backgroundDarkness)return "Darken only the background media; graph colors and levels are unchanged.";
+    if(r.value==&backgroundOpacity)return locked?"Media blends over theme, not wallpaper; zero hides it.":"Media alpha only. Window opacity is separate.";
     if(r.value==&opt.palette)return "Custom opens saved shared colors. Changes switch shared Spectrogram to Palette.";
     if(r.kind==GRADIENT)return "Actual shared palette; local meter colors are unchanged.";
     if (r.kind == PAINT) {
@@ -947,6 +951,7 @@ static void panelClick(int x, int y) {
                             L"Reset Compact", MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDYES)
                 return;
             loadMedia(L"");
+            if(backgroundRecord!=E2_OPAQUE)setBackgroundValues(e2_defaults(),1);
             setLock(0);
             releaseDock();
             dock.depth = 180;

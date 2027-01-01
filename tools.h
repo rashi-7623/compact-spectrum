@@ -67,10 +67,16 @@ static void preset(int save) {
     int gradientStatus = readGradientRecord(ini, L"PresetGradients1", slots[slot], &slotGradients);
     DTVState slotTree;
     int treeStatus=readDockRecord(ini,L"PresetTrees2",slots[slot],&slotTree);
+    E2Background slotBackground=e2_defaults();
+    E2Record bgStatus=readBackgroundRecord(ini,L"PresetBackground2",slots[slot],&slotBackground);
     DTPPolicy slotPolicy={0};
     int policyStatus=readDockPolicy(ini,L"PresetTrees2",slots[slot],L"PresetDockPolicy1",slots[slot],
                                    treeStatus==1?&slotTree:NULL,&slotPolicy);
     if (save) {
+        if(bgStatus==E2_OPAQUE||backgroundRecord==E2_OPAQUE){
+            modalMessageBox(panel,L"Unsupported background controls were kept. Preset not replaced.",L"Compact Spectrum",MB_ICONWARNING);
+            return;
+        }
         if(treeStatus<0||dockOpaque||policyStatus<0){
             modalMessageBox(panel,L"Unsupported layout data was kept. Preset not replaced.",L"Compact Spectrum",MB_ICONWARNING);
             return;
@@ -107,6 +113,7 @@ static void preset(int save) {
                 ok &= writeGradientRecord(temp, L"PresetGradients1", slots[slot], &slotGradients);
             else if (gradientRecordStatus(temp, L"PresetGradients1", slots[slot]) != 0)
                 ok = 0; // Do not pair new legacy data with concurrently introduced optional data.
+            ok &= writeBackgroundRecord(temp,L"PresetBackground2",slots[slot],backgroundValues());
             ok &= writeDockPair(temp,L"PresetTrees2",slots[slot],L"PresetDockPolicy1",slots[slot],&slotTree,slotPolicy,
                                 policyStatus==1||slotPolicy.assist||slotPolicy.manual,0);
             ok = publishProfile(temp, ok);
@@ -137,12 +144,17 @@ static void preset(int save) {
                         L"Compact Spectrum",MB_ICONWARNING);
         return;
     }
+    if(backgroundRecord==E2_OPAQUE&&bgStatus==E2_KNOWN){
+        modalMessageBox(panel,L"Current profile has unsupported background controls. Preset not applied.",L"Compact Spectrum",MB_ICONWARNING);
+        return;
+    }
     p.path[2047] = 0;
     if (!loadMedia(p.path)) {
         modalMessageBox(panel, L"Background unavailable. Current settings kept.", L"Compact Spectrum",
                     MB_ICONWARNING);
         return;
     }
+    if(backgroundRecord!=E2_OPAQUE)setBackgroundValues(slotBackground,bgStatus==E2_KNOWN||backgroundRecord==E2_KNOWN);
     Visual v;
     int visualOK = GetPrivateProfileStructW(L"PresetVisuals", slots[slot], &v, sizeof v, ini) && visualValid(v);
     style = visualOK ? v : automatic;
@@ -185,6 +197,7 @@ static void preset(int save) {
     presetHint = gradientStatus < 0 ? "Preset loaded with legacy colors; stored gradient unavailable." : "Preset loaded.";
     if(slotOpaque)presetHint="Preset loaded with legacy layout; stored tree unavailable.";
     else if(slotPolicyOpaque)presetHint="Preset layout loaded; unsupported view policy kept.";
+    if(bgStatus==E2_OPAQUE)presetHint="Default background controls; unsupported preset data kept.";
     fonts();
     appearance();
     resizeMain(opt.width, opt.height);

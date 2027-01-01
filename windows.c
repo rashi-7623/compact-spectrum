@@ -30,6 +30,7 @@ static HWND window;
 static RECT monitorRect;
 #define COMPACT_NATIVE_WAVE_BASS 1
 #define COMPACT_NATIVE_DOCK 1
+#define COMPACT_NATIVE_BACKGROUND 1
 #include "meter_core.h"
 #include "pacing.h"
 #include "flow_trace.h"
@@ -78,6 +79,7 @@ static int applyingDock;
 static WCHAR background[2048];
 #include "gradient_io.h"
 #include "dock_io.h"
+#include "background_io.h"
 // One immutable snapshot per save. The UI never waits for profile I/O except at exit.
 static struct {
     Settings settings;
@@ -90,6 +92,8 @@ static struct {
     DTVState tree;
     DTPPolicy policy;
     int writeTree,writePolicy,preservePolicy;
+    E2Background background;
+    int writeBackground;
     Dock dock;
     Dynamics dynamics;
     Visual style;
@@ -159,6 +163,7 @@ static DWORD WINAPI storeProfile(void *unused) {
     ok &= WRITE(L"options1", options);
     ok &= WRITE(L"workspace1", workspace);
     if (pending.writeGradients) ok &= writeGradientRecord(temp, L"Compact", L"gradient1", &pending.gradients);
+    if(pending.writeBackground)ok &= writeBackgroundRecord(temp,L"Compact",L"background2",pending.background);
     ok &= WRITE(L"arrangement1", arrangement);
     if(pending.writeTree)ok &= writeDockPair(temp,L"Compact",L"tree2",L"Compact",L"dockPolicy1",
                                              &pending.tree,pending.policy,pending.writePolicy,pending.preservePolicy);
@@ -180,6 +185,7 @@ static void finishSave(int wait) {
     saveFailed = !ok;
     if (ok && pending.writeGradients) gradientRecordKnown = 1;
     if (ok && pending.writePolicy) dockPolicyKnown = 1;
+    if (ok && pending.writeBackground) backgroundRecord=E2_KNOWN;
     if (!ok) {
         dirty = 1;
         saveAt = GetTickCount64() + 2000;
@@ -194,6 +200,8 @@ static void saveSettings(void) {
     pending.preservePolicy=dockPolicyOpaque;
     pending.writePolicy=pending.writeTree&&!dockPolicyOpaque&&(dockPolicyKnown||dockPolicy.assist||dockPolicy.manual);
     if(pending.writeTree&&!dtp_valid(&pending.tree,pending.policy)){saveFailed=1;saveAt=GetTickCount64()+2000;return;}
+    pending.background=backgroundValues();
+    pending.writeBackground=backgroundRecord!=E2_OPAQUE&&(backgroundRecord==E2_KNOWN||backgroundEdited);
     pending.settings = opt;
     pending.settings.peak = hold;
     pending.settings.pinned = pin;
@@ -219,6 +227,7 @@ static void saveSettings(void) {
         dirty = saveFailed = !storeProfile(NULL);
         if (!saveFailed && pending.writeGradients) gradientRecordKnown = 1;
         if (!saveFailed && pending.writePolicy) dockPolicyKnown = 1;
+        if (!saveFailed && pending.writeBackground) backgroundRecord=E2_KNOWN;
         saveAt = GetTickCount64() + 2000;
     }
 }
@@ -226,6 +235,7 @@ static void loadSettings(void) {
     dropLegacyDock();dockOpaque=dockPersist=dockPolicyOpaque=dockPolicyKnown=0;
     gradientClearAll();
     gradientOpaque = gradientRecordKnown = 0;
+    backgroundRecord=E2_MISSING;backgroundEdited=0;setBackgroundValues(e2_defaults(),0);
     opt = defaults;
     mode = SCOPE;
     options = studio;
@@ -239,6 +249,11 @@ static void loadSettings(void) {
     lstrcatW(ini, L"\\CompactSpectrum");
     CreateDirectoryW(ini, NULL);
     lstrcatW(ini, L"\\settings.ini");
+    DWORD attr=GetFileAttributesW(ini);
+    int newProfile=attr==INVALID_FILE_ATTRIBUTES&&GetLastError()==ERROR_FILE_NOT_FOUND;
+    E2Background savedBackground;
+    backgroundRecord=readBackgroundRecord(ini,L"Compact",L"background2",&savedBackground);
+    setBackgroundValues(savedBackground,0);
     restoreLock = GetPrivateProfileIntW(L"Compact", L"desktop", 0, ini) == 1;
     mode = GetPrivateProfileIntW(L"Compact", L"mode", SCOPE, ini);
     if ((unsigned)mode >= MODE_COUNT) mode = 0;
@@ -282,7 +297,7 @@ static void loadSettings(void) {
     int workspaceOK = GetPrivateProfileStructW(L"Compact", L"workspace1", &work, sizeof work, ini) &&
                       validWorkspace(work);
     if (!workspaceOK) {
-        legacyWorkspace();
+        if(newProfile)work=INITIAL_WORKSPACE;else legacyWorkspace();
         if (dynamics.peakMs == 35) dynamics.peakMs = 10;
         changed();
     }
@@ -1173,9 +1188,20 @@ void meter_draw(const double *db, size_t n, int fresh) {
     }
     if (opt.clear && !locked)
         box(meterCount > 1 ? 0 : l, t, meterCount > 1 ? w : width, height, RGB(1, 2, 3));
-    paintMedia(dc, l, t, width, height);
+    int painted=paintMedia(dc,l,t,width,height);
     COLORREF grid = opt.light ? RGB(228, 232, 239) : RGB(29, 29, 29);
     GdiFlush();
+    plotColorKey=locked||opt.clear;
+    monoFrameActive=1;
+    int wholeAlpha=locked?style.desktopOpacity:opt.opacity;
+    E2Backdrop backdrop=plotColorKey||wholeAlpha<100?E2_UNKNOWN:painted?E2_SAMPLE_KNOWN:E2_THEME_ONLY;
+    // Sample the complete pre-meter canvas before any stroke, grid or label.
+    for(int id=0;id<MODE_COUNT;id++)if((id==STEREO||id==SCOPE||id==LEVELS)&&!showing(id))monoDisable(id);
+    for(int idx=0;idx<meterCount;idx++)if(meterList[idx]==STEREO||meterList[idx]==SCOPE||meterList[idx]==LEVELS){
+        RECT q=nativePlotRect(idx,w);
+        monoPrepare(meterList[idx],q.left,q.top,q.right-q.left,q.bottom-q.top,backdrop,
+                    mediaIdentity,mediaFrameVersion,backgroundDarkness,backgroundOpacity,wholeAlpha);
+    }
     for (int idx = 0; idx < meterCount; idx++) {
         RECT cell = panes[idx];
         int x = cell.left, y = cell.top, x2 = cell.right, y2 = cell.bottom;
@@ -1204,15 +1230,26 @@ void meter_draw(const double *db, size_t n, int fresh) {
             IntersectClipRect(dc, x, plot.top, x2, y2);
             for (int j = 0; j < plot.captions; j++) {
                 Caption *a = &plot.labels[j];
-                label(a->x, a->y, a->small ? axis : mono, a->color, a->text,
-                      a->align == CENTER_TEXT ? TA_CENTER
-                      : a->align == END_TEXT  ? TA_RIGHT
-                                              : TA_LEFT);
+                int align=a->align==CENTER_TEXT?TA_CENTER:a->align==END_TEXT?TA_RIGHT:TA_LEFT;
+                HFONT font=a->small?axis:mono;
+                COLORREF ink=a->color;
+                MonoTiles *actual=&monoTiles[LEVELS];
+                if(meterList[idx]==LEVELS&&actual->enabled){
+                    const E2Choice *choice=monoChoiceAt(actual,a->x,a->y);
+                    ink=rgb8(choice->core.r,choice->core.g,choice->core.b);
+                    if(choice->draw_halo||choice->worst_solid<4.5){
+                        COLORREF outline=rgb8(choice->halo.r,choice->halo.g,choice->halo.b);
+                        label(a->x-1,a->y,font,outline,a->text,align);label(a->x+1,a->y,font,outline,a->text,align);
+                        label(a->x,a->y-1,font,outline,a->text,align);label(a->x,a->y+1,font,outline,a->text,align);
+                    }
+                }
+                label(a->x,a->y,font,ink,a->text,align);
             }
             RestoreDC(dc, state);
             GdiFlush();
         }
     }
+    monoFrameActive=0;plotColorKey=0;
     resetGraph = 0;
     if (inspect) box(mouse.x, t, 1, height, WHITE);
     if (showInfo) {

@@ -28,12 +28,20 @@ static void caption(int x, int y, int small, uint32_t c, const char *s, int alig
 }
 static uint32_t rgb8(unsigned r, unsigned g, unsigned b) { return r | (g << 8) | (b << 16); }
 static uint32_t pixelValue(uint32_t c) { return ((c & 255) << 16) | (c & 0xff00) | ((c >> 16) & 255); }
+#ifdef COMPACT_NATIVE_BACKGROUND
+static int plotColorKey;
+static inline int transparentPlotPixel(uint32_t c){return plotColorKey&&(c&0xffffff)==0x010203;}
+static inline uint32_t solidPlotPixel(uint32_t c){return transparentPlotPixel(c)?0x010204:c;}
+#else
+static inline int transparentPlotPixel(uint32_t c){return c==0x010203;}
+static inline uint32_t solidPlotPixel(uint32_t c){return c;}
+#endif
 static void plotBox(int x, int y, int w, int h, uint32_t c) {
     int x1 = min(x + w, plot.right), y1 = min(y + h, plot.bottom);
     x = max(x, plot.left);
     y = max(y, plot.top);
     if (x >= x1 || y >= y1) return;
-    uint32_t pixel = pixelValue(c);
+    uint32_t pixel = solidPlotPixel(pixelValue(c));
     for (; y < y1; y++) {
         uint32_t *row = plot.data + (size_t)y * plot.stride;
         for (int i = x; i < x1; i++)
@@ -51,7 +59,7 @@ static void plotColumn(int x, int y, int width, int height, uint32_t color) {
     if (x >= right) return;
     int step = (102 << 12) / height;
     for (int j = max(y, plot.top); j < end; j++) {
-        uint32_t c = tint(p, 256 - (((j - y) * step) >> 12));
+        uint32_t c = solidPlotPixel(tint(p, 256 - (((j - y) * step) >> 12)));
         uint32_t *row = plot.data + (size_t)j * plot.stride;
         for (int k = x; k < right; k++)
             row[k] = c;
@@ -61,11 +69,11 @@ static inline void plotSoft(int x, int y, uint32_t p, int opacity) {
     if (x < plot.left || x >= plot.right || y < plot.top || y >= plot.bottom || opacity <= 0) return;
     uint32_t *out = plot.data + (size_t)y * plot.stride + x;
     // Avoid a dark fringe over a color-keyed wallpaper.
-    if (*out == 0x010203) {
-        if (opacity > 90) *out = p;
+    if (transparentPlotPixel(*out)) {
+        if (opacity > 90) *out = solidPlotPixel(p);
         return;
     }
-    *out = tint(*out, 256 - opacity) + tint(p, opacity);
+    *out = solidPlotPixel(tint(*out, 256 - opacity) + tint(p, opacity));
 }
 static void plotStroke(const Vertex *points, int count, uint32_t color, int thickness) {
     uint32_t p = pixelValue(color);
@@ -94,7 +102,7 @@ static void plotStroke(const Vertex *points, int count, uint32_t color, int thic
             if (thickness > 1)
                 plotBox(x, y, thickness, thickness, color);
             else if (x >= plot.left && x < plot.right && y >= plot.top && y < plot.bottom)
-                plot.data[(size_t)y * plot.stride + x] = p;
+                plot.data[(size_t)y * plot.stride + x] = solidPlotPixel(p);
             if (x == b && y == d) break;
             int e = error * 2;
             if (e >= dy) {

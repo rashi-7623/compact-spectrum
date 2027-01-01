@@ -40,8 +40,13 @@ typedef struct {
     int tail[2], horizontal[2], vertical[2], column, row, rail;
     int sensitivity, traceMs, traceGain, traceChannel, traceFill;
 } Workspace;
+#ifdef COMPACT_NATIVE_BACKGROUND
+#define DEFAULT_MONO_SCOPES [STEREO] = {MONO}, [SCOPE] = {MONO},
+#else
+#define DEFAULT_MONO_SCOPES
+#endif
 #define INITIAL_WORKSPACE                                                                                    \
-    ((Workspace){.paint = {[WAVEFORM] = {FROST}, [LONG_TRACE] = {MONO}},                                     \
+    ((Workspace){.paint = {DEFAULT_MONO_SCOPES [WAVEFORM] = {FROST}, [LONG_TRACE] = {MONO}},                   \
                  .sensitivity = 320,                                                                         \
                  .traceMs = 150,                                                                             \
                  .traceGain = 100,                                                                           \
@@ -105,6 +110,11 @@ static int validLayout(Arrangement v) {
 // Upgrade the former fixed side strip once. Keep explicitly tuned settings.
 static void legacyWorkspace(void) {
     work = INITIAL_WORKSPACE;
+#ifdef COMPACT_NATIVE_BACKGROUND
+    // Missing Workspace in an old profile/preset is not evidence of consent
+    // to replace its inherited shared palette with the new local default.
+    work.paint[STEREO]=(Paint){SHARED};work.paint[SCOPE]=(Paint){SHARED};
+#endif
     if (style.rmsTime == 300 && style.rmsFloor == -72) style.rmsTime = automatic.rmsTime;
 }
 static void selectMeters(void) {

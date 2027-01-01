@@ -34,12 +34,15 @@ static int edgeDock(void) {
            dock.anchor == LEFT_EDGE || dock.anchor == RIGHT_EDGE;
 }
 // A disabled row remains in the same place and cannot mutate via any input path.
+static int backgroundRow(Row r){return r.value==&backgroundDarkness||r.value==&backgroundOpacity;}
 static int rowEnabled(Row r) {
+    if(backgroundRow(r))return mediaShown()&&backgroundRecord!=E2_OPAQUE;
     if (r.value == &dock.depth) return !locked && edgeDock();
     if (r.kind == SIZES || r.value == &opt.width || r.value == &opt.height) return !locked && !dock.anchor;
     return 1;
 }
 static const char *disabledReason(Row r) {
+    if(backgroundRow(r))return backgroundRecord==E2_OPAQUE?"Stored data kept":opt.clear&&(media.image||media.pixels)?"Media hidden":"Choose background";
     return r.value == &dock.depth ? "Edge snaps only" : "Free to resize";
 }
 static int visiblePanelRow(Row r) {

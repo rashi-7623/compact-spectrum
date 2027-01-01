@@ -24,6 +24,9 @@ extern int GdipImageSelectActiveFrame(void *, const GUID *, UINT);
 extern int GdipGetPropertyItemSize(void *, UINT, UINT *);
 extern int GdipGetPropertyItem(void *, UINT, UINT, Property *);
 extern int GdipCreateFromHDC(HDC, void **);
+extern int GdipCreateBitmapFromScan0(INT, INT, INT, INT, BYTE *, void **);
+extern int GdipGetImageGraphicsContext(void *, void **);
+extern int GdipSetCompositingMode(void *, int);
 extern int GdipDrawImageRectI(void *, void *, int, int, int, int);
 extern int GdipSetInterpolationMode(void *, int);
 extern int GdipSetPixelOffsetMode(void *, int);
@@ -47,7 +50,8 @@ typedef struct {
     LONGLONG timestamp;
     HDC cache;
     HBITMAP bitmap;
-    int cw, ch, light;
+    E2Premul *cachePixels;
+    int cw, ch, light, premul, cacheDarkness, cacheOpacity, cacheLocked;
 } Media;
 // One frame of lookahead. The UI and decoder exchange ownership of the back
 // buffer through auto-reset events, never while either side is drawing into it.
@@ -58,12 +62,14 @@ typedef struct VideoWorker {
     int started, ok;
 } VideoWorker;
 static Media media;
+static uint64_t mediaIdentity=1,mediaFrameVersion=1;
 static int mediaShown(void) { return !opt.clear && (media.image || media.pixels); }
 static void clearCache(Media *m) {
     if (m->cache) DeleteDC(m->cache);
     if (m->bitmap) DeleteObject(m->bitmap);
     m->cache = NULL;
     m->bitmap = NULL;
+    m->cachePixels = NULL;
 }
 static void disposeMedia(Media *m) {
     VideoWorker *v = m->worker;
@@ -308,18 +314,50 @@ static int loadPicture(Media *m, const WCHAR *path) {
     if (!m->w || !m->h || m->w > 16384 || m->h > 16384 || (UINT64)m->w * m->h > 64000000) goto done;
     MEDIA_TRY(IWICImagingFactory_CreateFormatConverter(factory, &converter));
     MEDIA_TRY(IWICFormatConverter_Initialize(converter, (IWICBitmapSource *)frame,
-                                             &GUID_WICPixelFormat32bppBGR, WICBitmapDitherTypeNone, NULL,
+                                             &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, NULL,
                                              0, WICBitmapPaletteTypeCustom));
     m->pixels = malloc(m->w * m->h * 4);
     if (!m->pixels) goto done;
     MEDIA_TRY(IWICFormatConverter_CopyPixels(converter, NULL, m->w * 4, m->w * m->h * 4, m->pixels));
-    ok = 1;
+    for(size_t i=0;i<(size_t)m->w*m->h;i++)
+        if(!e2_premul_valid(((E2Premul*)m->pixels)[i]))goto done;
+    m->premul=1;ok = 1;
 done:
     if (converter) IWICFormatConverter_Release(converter);
     if (frame) IWICBitmapFrameDecode_Release(frame);
     if (decoder) IWICBitmapDecoder_Release(decoder);
     if (factory) IWICImagingFactory_Release(factory);
     return ok;
+}
+// GDI+ PixelFormat32bppPARGB: the installed SDK defines
+// 11 | (32<<8) | Alpha | PAlpha | GDI. SourceCopy preserves source alpha.
+enum { MEDIA_PARGB=0x000e200b, MEDIA_SOURCE_COPY=1 };
+static int renderPicture(Media *m,E2Premul *out,int w,int h,int x,int y,int a,int b){
+    if(!out||w<1||h<1)return 0;
+    void *target=NULL,*g=NULL,*source=m->image,*wrapped=NULL;
+    if(!source&&m->premul){
+        if(GdipCreateBitmapFromScan0(m->w,m->h,m->w*4,MEDIA_PARGB,m->pixels,&wrapped))return 0;
+        source=wrapped;
+    }
+    if(!source)return 0;
+    memset(out,0,(size_t)w*h*sizeof *out);
+    int ok=!GdipCreateBitmapFromScan0(w,h,w*4,MEDIA_PARGB,(BYTE*)out,&target)&&
+           !GdipGetImageGraphicsContext(target,&g)&&!GdipSetCompositingMode(g,MEDIA_SOURCE_COPY);
+    if(ok){
+        if(m->w<64||m->h<64){GdipSetInterpolationMode(g,5);GdipSetPixelOffsetMode(g,4);}
+        ok=!GdipDrawImageRectI(g,source,x,y,a,b);
+    }
+    if(g)GdipDeleteGraphics(g);
+    if(target)GdipDisposeImage(target);
+    if(wrapped)GdipDisposeImage(wrapped);
+    return ok;
+}
+static int pictureReadable(Media *m){
+    E2Premul tiny[4];
+    if(!m->w||!m->h||m->w>16384||m->h>16384||(uint64_t)m->w*m->h>64000000)return 0;
+    if(!renderPicture(m,tiny,2,2,0,0,2,2))return 0;
+    for(int i=0;i<4;i++)if(!e2_premul_valid(tiny[i]))return 0;
+    return 1;
 }
 static UINT gifDelay(Media *m) {
     if (m->delays && m->delays->length / 4 > m->index) {
@@ -334,6 +372,7 @@ static int loadMedia(const WCHAR *path) {
     if (!*path) {
         disposeMedia(&media);
         memset(background, 0, sizeof background);
+        mediaIdentity++;mediaFrameVersion++;
         return 1;
     }
     if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) return 0;
@@ -353,12 +392,12 @@ static int loadMedia(const WCHAR *path) {
                 }
             }
             m.next = GetTickCount64() + gifDelay(&m);
-            ok = m.w && m.h;
+            ok = pictureReadable(&m);
         }
     }
     if (!ok) {
         disposeMedia(&m);
-        ok = loadPicture(&m, path);
+        ok = loadPicture(&m, path) && pictureReadable(&m);
     }
     if (!ok) {
         disposeMedia(&m);
@@ -370,6 +409,7 @@ static int loadMedia(const WCHAR *path) {
     }
     disposeMedia(&media);
     media = m;
+    mediaIdentity++;mediaFrameVersion++;
     memset(background, 0, sizeof background);
     lstrcpynW(background, path, 2048);
     return 1;
@@ -416,58 +456,81 @@ static void advanceMedia(void) {
         media.aperture = v->frame.aperture;
         SetEvent(v->request);
     } else if (media.count > 1) {
-        media.index = (media.index + 1) % media.count;
-        GdipImageSelectActiveFrame(media.image, &timeDimension, media.index);
+        UINT index=(media.index+1)%media.count;
+        if(GdipImageSelectActiveFrame(media.image,&timeDimension,index)){
+            media.next=~(ULONGLONG)0;return; // keep last valid displayed frame
+        }
+        media.index=index;
         media.next = GetTickCount64() + gifDelay(&media);
     } else
         return;
-    media.light = -1;
+    media.light = -1;mediaFrameVersion++;
     repaint = 1;
 }
-static void paintMedia(HDC dest, int x, int y, int w, int h) {
-    if (!mediaShown() || w < 1 || h < 1) return;
+// Cache scaled PBGRA, then scale source color and alpha exactly once.
+// Rebuild only on media frame, size or control/theme changes. Normal
+// Window is source-over the actual theme base. The older color-key Desktop
+// has no per-pixel alpha target: flatten against a known theme instead of
+// compositing against the key; zero background opacity leaves the key.
+static int paintMedia(HDC dest, int x, int y, int w, int h) {
+    if (!mediaShown() || w < 1 || h < 1 || !backgroundOpacity) return 0;
     Media *m = &media;
-    if (!m->cache || m->cw != w || m->ch != h || m->light != opt.light) {
-        if (!m->cache || m->ch != h || (m->cw && m->cw != w)) {
+    if (!m->cache || m->cw != w || m->ch != h || m->light != opt.light ||
+        m->cacheDarkness!=backgroundDarkness||m->cacheOpacity!=backgroundOpacity||m->cacheLocked!=locked) {
+        if (!m->cache || m->ch != h || m->cw != w) {
             clearCache(m);
-            m->cache = CreateCompatibleDC(dest);
-            m->bitmap = CreateCompatibleBitmap(dest, w, h);
-            if (!m->cache || !m->bitmap) {
-                clearCache(m);
-                return;
-            }
-            SelectObject(m->cache, m->bitmap);
+            BITMAPINFO bi={0};
+            bi.bmiHeader=(BITMAPINFOHEADER){sizeof(BITMAPINFOHEADER),w,-h,1,32,BI_RGB};
+            m->cache=CreateCompatibleDC(dest);
+            m->bitmap=CreateDIBSection(dest,&bi,DIB_RGB_COLORS,(void**)&m->cachePixels,NULL,0);
+            if(!m->cache||!m->bitmap||!m->cachePixels){clearCache(m);return 0;}
+            SelectObject(m->cache,m->bitmap);
         }
-        m->cw = w;
-        m->ch = h;
-        m->light = opt.light;
-        RECT crop = m->reader ? m->aperture : (RECT){0, 0, m->w, m->h};
-        if (IsRectEmpty(&crop)) crop = (RECT){0, 0, m->w, m->h};
-        int sourceW = crop.right - crop.left, sourceH = crop.bottom - crop.top;
-        double z = fmax(w / (double)sourceW, h / (double)sourceH);
-        int a = round(z * sourceW), b = round(z * sourceH);
-        PatBlt(m->cache, 0, 0, w, h, opt.light ? WHITENESS : BLACKNESS);
-        if (m->image) {
-            void *g = NULL;
-            if (!GdipCreateFromHDC(m->cache, &g)) {
-                if (m->w < 64 || m->h < 64) {
-                    GdipSetInterpolationMode(g, 5);
-                    GdipSetPixelOffsetMode(g, 4);
-                }
-                GdipDrawImageRectI(g, m->image, (w - a) / 2, (h - b) / 2, a, b);
-                GdipDeleteGraphics(g);
-            }
-        } else {
-            BITMAPINFO bi = {0};
-            bi.bmiHeader =
-                (BITMAPINFOHEADER){sizeof(BITMAPINFOHEADER), m->w, -sourceH, 1, 32, BI_RGB};
-            // Rows were copied into a tight, top-down buffer. Offset its first
-            // row directly to avoid GDI's bottom-origin source Y convention.
-            const BYTE *rows = m->pixels + (size_t)crop.top * m->w * 4;
-            StretchDIBits(m->cache, (w - a) / 2, (h - b) / 2, a, b, crop.left, 0, sourceW, sourceH,
-                          rows, &bi,
-                          DIB_RGB_COLORS, SRCCOPY);
+        m->cw=w;m->ch=h;
+        RECT crop=m->reader?m->aperture:(RECT){0,0,m->w,m->h};
+        if(IsRectEmpty(&crop))crop=(RECT){0,0,m->w,m->h};
+        int sourceW=crop.right-crop.left,sourceH=crop.bottom-crop.top;
+        if(sourceW<1||sourceH<1){clearCache(m);return 0;}
+        double z=fmax(w/(double)sourceW,h/(double)sourceH);
+        int a=round(z*sourceW),b=round(z*sourceH),ok=0;
+        GdiFlush();
+        if(m->image||m->premul){
+            ok=renderPicture(m,m->cachePixels,w,h,(w-a)/2,(h-b)/2,a,b);
+        }else{
+            // MF RGB32 is opaque BGRX, not an alpha-bearing pixel format.
+            // Keep decoder aperture/stride and explicitly set A after the
+            // GDI scaling operation; never trust the high source byte.
+            memset(m->cachePixels,0,(size_t)w*h*4);
+            BITMAPINFO bi={0};bi.bmiHeader=(BITMAPINFOHEADER){sizeof(BITMAPINFOHEADER),m->w,-sourceH,1,32,BI_RGB};
+            const BYTE *rows=m->pixels+(size_t)crop.top*m->w*4;
+            int copied=StretchDIBits(m->cache,(w-a)/2,(h-b)/2,a,b,crop.left,0,sourceW,sourceH,
+                             rows,&bi,DIB_RGB_COLORS,SRCCOPY);
+            ok=copied!=0&&copied!=(int)GDI_ERROR;
+            GdiFlush();
+            if(ok)for(size_t i=0;i<(size_t)w*h;i++)m->cachePixels[i].a=255;
         }
+        if(!ok){clearCache(m);return 0;}
+        // One byte LUT per factor, not expensive division/pow per pixel.
+        uint8_t rgb[256],alpha[256];
+        for(unsigned i=0;i<256;i++){
+            rgb[i]=(uint8_t)e2_div_round(i*(100-backgroundDarkness)*backgroundOpacity,10000);
+            alpha[i]=(uint8_t)e2_div_round(i*backgroundOpacity,100);
+        }
+        E2Premul base=e2_opaque(opt.light?(E2Rgb){249,249,249}:(E2Rgb){10,10,10});
+        for(size_t i=0;i<(size_t)w*h;i++){
+            E2Premul s=m->cachePixels[i];
+            if(!e2_premul_valid(s)){clearCache(m);return 0;}
+            unsigned A=alpha[s.a];
+            E2Premul q={e2_min8(rgb[s.b],A),e2_min8(rgb[s.g],A),e2_min8(rgb[s.r],A),(uint8_t)A};
+            if(locked){
+                e2_over(q,base,&q);
+                // A real opaque media pixel must never become a color-key
+                // hole. The existing external desktop opacity remains once.
+                if(q.r==1&&q.g==2&&q.b==3)q.b=4;
+            }
+            m->cachePixels[i]=q;
+        }
+        m->light=opt.light;m->cacheDarkness=backgroundDarkness;m->cacheOpacity=backgroundOpacity;m->cacheLocked=locked;
     }
-    AlphaBlend(dest, x, y, w, h, m->cache, 0, 0, w, h, (BLENDFUNCTION){AC_SRC_OVER, 0, 185, 0});
+    return AlphaBlend(dest,x,y,w,h,m->cache,0,0,w,h,(BLENDFUNCTION){AC_SRC_OVER,0,255,AC_SRC_ALPHA})!=0;
 }

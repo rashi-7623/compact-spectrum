@@ -79,6 +79,10 @@ if ($Test) {
     if($LASTEXITCODE){exit $LASTEXITCODE}
     & ./native/dock-policy.exe
     if($LASTEXITCODE){exit $LASTEXITCODE}
+    clang -std=c11 -O2 -Wall -Wextra -Werror -pedantic tests/test_background_contrast.c -o native/background-contrast.exe -lm
+    if($LASTEXITCODE){exit $LASTEXITCODE}
+    & ./native/background-contrast.exe
+    if($LASTEXITCODE){exit $LASTEXITCODE}
     blood test
     if($LASTEXITCODE){exit $LASTEXITCODE}
 }
