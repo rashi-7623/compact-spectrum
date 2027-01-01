@@ -383,9 +383,9 @@ static void chooseMedia(void) {
     o.nMaxFile = 2048;
     o.lpstrFilter = L"All files\0*.*\0\0";
     o.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-    if (!GetOpenFileNameW(&o)) return;
+    if (!modalOpenFile(&o)) return;
     if (!loadMedia(file)) {
-        MessageBoxW(panel,
+        modalMessageBox(panel,
                     L"Windows cannot open this file as an image or video. Your background is unchanged.",
                     L"Compact", MB_ICONWARNING);
         return;

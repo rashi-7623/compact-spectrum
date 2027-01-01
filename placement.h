@@ -96,7 +96,7 @@ static void monitorMenu(void) {
     }
     POINT point;
     GetCursorPos(&point);
-    int id = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, point.x, point.y, 0, panel, NULL);
+    int id = modalPopup(menu, TPM_RETURNCMD | TPM_NONOTIFY, point.x, point.y, 0, panel, NULL);
     DestroyMenu(menu);
     if (id) snapTo(dock.anchor, id - 1);
 }

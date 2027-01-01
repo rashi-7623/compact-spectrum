@@ -779,9 +779,7 @@ static void meterMenu(int id, HWND owner) {
         at = (POINT){pt(RAIL + 260), pt(rowY(max(0, focused)) + 15)};
         ClientToScreen(panel, &at);
     }
-    if (owner == panel) SetTimer(window, 42, 16, NULL);
-    int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, at.x, at.y, 0, owner, NULL);
-    if (owner == panel) KillTimer(window, 42);
+    int cmd = modalPopup(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, at.x, at.y, 0, owner, NULL);
     destroyMeterMenu(menu);
     if (!cmd) return;
     if (cmd == 1 || cmd == 8 || cmd == 9 || (cmd >= 30 && cmd <= 32)) {
@@ -863,7 +861,7 @@ static void panelClick(int x, int y) {
                 resetMeter();
                 return;
             }
-            if (MessageBoxW(panel,
+            if (modalMessageBox(panel,
                             L"Reset visuals, remove the background and unlock the desktop? Presets and "
                             L"sign-in are kept.",
                             L"Reset Compact", MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDYES)
@@ -1161,6 +1159,10 @@ static void fitPanel(HWND h, UINT target, RECT anchor) {
                  clamp(anchor.top, a.top, a.bottom - height), w, height, SWP_NOACTIVATE | SWP_NOZORDER);
 }
 static LRESULT CALLBACK panelProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+    if (flowRecords && (m == WM_LBUTTONDOWN || m == WM_LBUTTONUP || m == WM_MOUSEWHEEL ||
+                        m == WM_NCLBUTTONDOWN || m == WM_CAPTURECHANGED ||
+                        (m == WM_MOUSEMOVE && (panelMoving || drag >= 0 || scrollDrag >= 0))))
+        FLOW("settings_input", m, wp);
     if (moveEvent(h, m, wp, lp)) return 0;
     switch (m) {
     case WM_DPICHANGED:
@@ -1304,7 +1306,7 @@ static LRESULT CALLBACK panelProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             panelKey(wp);
         return 0;
     }
-    return DefWindowProcW(h, m, wp, lp);
+    return modalDefaultProc(h, m, wp, lp);
 }
 static void openPanel(void) {
     if (panel && IsWindowVisible(panel)) {

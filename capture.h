@@ -82,13 +82,17 @@ static void pollAudio(size_t length) {
         BYTE *data = NULL;
         UINT32 frames = 0;
         DWORD flags = 0;
-        HRESULT hr = IAudioCaptureClient_GetBuffer(capture, &data, &frames, &flags, NULL, NULL);
+        UINT64 position = 0, packetTime = 0;
+        HRESULT hr = IAudioCaptureClient_GetBuffer(capture, &data, &frames, &flags,
+                                                   flowRecords ? &position : NULL,
+                                                   flowRecords ? &packetTime : NULL);
         if (hr == AUDCLNT_S_BUFFER_EMPTY) break;
         if (FAILED(hr)) {
             disconnect();
             break;
         }
         captureEnd += frames;
+        if (flowRecords) flowEvent("packet", frames, flags, position, packetTime);
         received = 1;
         lastPacket = now;
         for (UINT32 i = 0; i < frames; i++) {

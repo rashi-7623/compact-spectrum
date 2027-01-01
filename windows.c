@@ -30,6 +30,7 @@ static HWND window;
 static RECT monitorRect;
 #include "meter_core.h"
 #include "pacing.h"
+#include "flow_trace.h"
 #include "motion.h"
 static BOOL systemMotion = TRUE;
 #define uiMotion (animationMode == 0 ? systemMotion : animationMode == 1)
@@ -43,6 +44,7 @@ static size_t quietSamples;
 static int silent, wasSilent, repaint = 1, received;
 static HWND panel;
 static int panelMoving;
+#include "modal_pulse.h"
 static double dpi = 1;
 static WCHAR ini[MAX_PATH];
 static int dirty, saveFailed;
@@ -308,8 +310,7 @@ static int hoverMeter = -1;
 // Drawing and hit testing share the same bounds at all window sizes and DPI scales.
 enum { QUICK_SETTINGS = 5, QUICK_DESKTOP, QUICK_FIT, QUICK_LAYOUT, QUICK_MAX, QUICK_SNAP, QUICK_ZONE };
 static int showHandle, keyboardTools, snapGrid;
-static int modalFrame;
-static void pumpModalAudio(void);
+static int nativeMoveLoop, nativeMenuLoop;
 static void maximizeWindow(void) {
     if (locked) return;
     if (dock.anchor) snapTo(FREE, -1);
@@ -363,7 +364,7 @@ static void toggle(int i) {
     if (i == 2 || i == 4) changed();
 }
 // Settings has a lightweight captured drag. The main caption delegates to
-// Windows for Snap Layouts and uses a timer inside the system move loop.
+// Windows for Snap Layouts; arm updates before entering its native modal loop.
 static HWND movingWindow;
 static POINT grabOffset;
 static void beginMove(HWND h, POINT mouse) {
@@ -399,6 +400,10 @@ static int moveEvent(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     RECT r;
     GetClientRect(h, &r);
+    if (flowRecords && (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP ||
+                        msg == WM_CAPTURECHANGED || msg == WM_MOUSEWHEEL ||
+                        (msg == WM_MOUSEMOVE && pressed)))
+        FLOW("input", msg, wp);
     if (taskCreated && msg == taskCreated) {
         trayAdd();
         return 0;
@@ -485,18 +490,34 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         break;
     case WM_ENTERSIZEMOVE:
         if (!locked) releaseDock();
-        SetTimer(h, 42, 16, NULL);
+        if (!nativeMoveLoop) {
+            nativeMoveLoop = 1;
+            beginModalUpdates();
+        }
         break;
     case WM_ENTERMENULOOP:
-        SetTimer(h, 42, 16, NULL);
+        if (!nativeMenuLoop) {
+            nativeMenuLoop = 1;
+            beginModalUpdates();
+        }
         break;
     case WM_EXITMENULOOP:
-    case WM_EXITSIZEMOVE:
-        KillTimer(h, 42);
-        repaint = 1;
+        if (nativeMenuLoop) {
+            nativeMenuLoop = 0;
+            endModalUpdates();
+        }
         break;
+    case WM_EXITSIZEMOVE:
+        if (nativeMoveLoop) {
+            nativeMoveLoop = 0;
+            endModalUpdates();
+        }
+        break;
+    case MODAL_PULSE:
+        dispatchModalPulse(wp, 0);
+        return 0;
     case WM_TIMER:
-        if (wp == 42 && !modalFrame) pumpModalAudio();
+        if (wp == MODAL_TIMER) dispatchModalPulse(0, 1);
         return 0;
     case WM_NCMOUSEMOVE:
         if (!locked) {
@@ -672,6 +693,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_ERASEBKGND:
         return 1;
     case WM_DESTROY:
+        stopModalUpdates();
         clearDesktopRegions();
         Shell_NotifyIconW(NIM_DELETE, &tray);
         finishSave(1);
@@ -680,7 +702,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         quit = 1;
         return 0;
     }
-    return DefWindowProcW(h, msg, wp, lp);
+    return modalDefaultProc(h, msg, wp, lp);
 }
 static void releaseCanvas(void);
 static void releaseChrome(void);
@@ -751,18 +773,35 @@ static __declspec(noinline) int start(size_t length) {
         snapTo(FREE, s.current);
     }
     if (restoreLock) setLock(1);
+    flowOpen();
     return 1;
+}
+// Yield to capture/render even if input continuously replenishes the queue.
+static void pumpInput(void) {
+    MSG m;
+    if (!PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) return;
+    LARGE_INTEGER begin, now;
+    QueryPerformanceCounter(&begin);
+    for (unsigned count = 0; ; count++) {
+        if (m.message == WM_QUIT) {
+            quit = 1;
+            break;
+        }
+        TranslateMessage(&m);
+        DispatchMessageW(&m);
+        QueryPerformanceCounter(&now);
+        if (quit || count >= 31 || now.QuadPart - begin.QuadPart >= frequency.QuadPart / 500 ||
+            !PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) break;
+    }
 }
 int meter_read(double *audio, size_t n) {
     if (!window && !start(n)) return -1;
-    MSG m;
     do {
         if (panelMoving && panel && IsWindowVisible(panel)) InvalidateRect(panel, NULL, FALSE);
-        while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
-            TranslateMessage(&m);
-            DispatchMessageW(&m);
-        }
+        pumpInput();
         if (quit) {
+            stopModalUpdates();
+            flowClose();
             disconnect();
             if (list) IMMDeviceEnumerator_Release(list);
             if (frameTimer) CloseHandle(frameTimer);
@@ -789,6 +828,7 @@ int meter_read(double *audio, size_t n) {
         }
         updateDesktop();
         updateDeskTools();
+        FLOW("read", 0, paused);
         pollAudio(n);
         if (IsIconic(window))
             Sleep(panelMoving ? 8 : 75);
@@ -817,7 +857,8 @@ int meter_read(double *audio, size_t n) {
     // fallen silent. Publish its final zero frame independently of that gate.
     if (!paused && showing(LONG_TRACE) && snapshotLongTrace()) repaint = 1;
     // Transform one zero block on silence, then keep the last FFT until audio resumes.
-    if (paused || (silent && wasSilent) || (!silent && !received)) return 0;
+    if (paused || (!modalRefresh && ((silent && wasSilent) || (!silent && !received)))) return 0;
+    modalRefresh = 0;
     wasSilent = silent;
     // Only FFT and instantaneous views need a contiguous sample buffer.
     int fft = showing(SPECTRUM) || showing(SPECTROGRAM) || showing(WAVEFORM);
@@ -883,7 +924,7 @@ void meter_draw(const double *db, size_t n, int fresh) {
     GetClientRect(window, &rect);
     int w = rect.right, h = rect.bottom;
     if (w < 100 || h < 70) {
-        Sleep(30);
+        if (!modalFrame) Sleep(30);
         return;
     }
     static int moving = 1, prevRate = -1;
@@ -898,7 +939,7 @@ void meter_draw(const double *db, size_t n, int fresh) {
     int scrolling = (mode || meterCount > 1 || opt.meters) && !paused && GetTickCount64() < tail;
     advanceMedia();
     if (!scrolling && !fresh && !moving && !repaint && prevRate == rate) {
-        waitFrame(paused && !panelMoving ? 60 : 8);
+        if (!modalFrame) waitFrame(paused && !panelMoving ? 60 : 8);
         return;
     }
     prevRate = rate;
@@ -916,7 +957,7 @@ void meter_draw(const double *db, size_t n, int fresh) {
             releaseCanvas();
             ReleaseDC(window, screen);
             repaint = 1;
-            Sleep(50);
+            if (!modalFrame) Sleep(50);
             return;
         }
         SelectObject(canvas, surface);
@@ -1080,6 +1121,7 @@ void meter_draw(const double *db, size_t n, int fresh) {
                dc, visible.left, visible.top, SRCCOPY);
     SelectObject(dc, GetStockObject(SYSTEM_FONT));
     ReleaseDC(window, screen);
+    FLOW("draw", w, h);
     if (modalFrame) return;
     if (paused && !panelMoving && !repaint)
         waitFrame(60);
@@ -1096,16 +1138,48 @@ static void pumpModalAudio(void) {
 #ifndef COMPACT_UI_TEST
     enum { N = 8192 };
     static double hann[N], re[N], im[N], db[N / 2];
-    if (!ring || traceFrames != N || paused || IsIconic(window) || quit) return;
+    static unsigned snapshotGeneration;
+    static int traceValid, fftValid, previousSilence, previousRate;
+    if (!ring || traceFrames != N || quit) return;
     modalFrame = 1;
-    if (!hann[1])
-        for (int i = 0; i < N; i++)
-            hann[i] = .5 - .5 * cos(6.283185307179586 * i / N);
+    FLOW("modal_read", modalDepth, paused);
     pollAudio(2 * N);
-    snapshotTrace(NULL, 2 * N);
-    if (showing(LONG_TRACE)) snapshotLongTrace();
-    meter_analyze(hann, N, trace, 2 * N, re, N, im, N, db, N / 2);
-    meter_draw(db, N / 2, rate);
+    if (paused || IsIconic(window) || (locked && covered)) {
+        traceValid = fftValid = 0;
+        modalFrame = 0;
+        return;
+    }
+    selectMeters();
+    expanded = !locked && (keyboardTools || showHandle);
+    int fft = showing(SPECTRUM) || showing(SPECTROGRAM) || showing(WAVEFORM);
+    // Separate ordered sample validity from FFT validity and sample time.
+    // A stable all-zero ring does not need a 128 KiB copy each pulse, even
+    // when no FFT meter is selected. A newly arrived silent packet still
+    // advances the snapshot clock: its ordered values are already identical.
+    int changedSignal = !traceValid || snapshotGeneration != modalGeneration ||
+                        previousRate != rate || previousSilence != silent ||
+                        (!silent && (received || traceEnd != captureEnd));
+    if (changedSignal) {
+        snapshotTrace(NULL, 2 * N);
+        FLOW("modal_snapshot", traceEnd, silent);
+    } else if (silent && traceEnd != captureEnd) {
+        traceEnd = captureEnd;
+        FLOW("modal_snapshot_clock", traceEnd, silent);
+    }
+    if (showing(LONG_TRACE) && snapshotLongTrace()) repaint = 1;
+    int fresh = fft && (!fftValid || changedSignal);
+    if (fresh) {
+        if (!hann[1])
+            for (int i = 0; i < N; i++)
+                hann[i] = .5 - .5 * cos(6.283185307179586 * i / N);
+        meter_analyze(hann, N, trace, 2 * N, re, N, im, N, db, N / 2);
+    }
+    traceValid = 1;
+    fftValid = fft;
+    snapshotGeneration = modalGeneration;
+    previousSilence = silent;
+    previousRate = rate;
+    meter_draw(db, N / 2, fresh ? rate : 0);
     modalFrame = 0;
 #endif
 }

@@ -32,13 +32,13 @@ static BOOL addShortcut(void) {
 static void changeStartup(int on) {
     checkStartup();
     if (startsAtLogin == on) return;
-    if (MessageBoxW(panel,
+    if (modalMessageBox(panel,
                     on ? L"Start Compact Spectrum when you sign in to Windows?"
                        : L"Remove Compact Spectrum.lnk from your Startup folder?",
                     L"Compact Spectrum", MB_YESNO | MB_DEFBUTTON2) != IDYES)
         return;
     if (!*startupPath || !(on ? addShortcut() : DeleteFileW(startupPath)))
-        MessageBoxW(panel, L"Could not update your Startup shortcut.", L"Compact Spectrum", MB_ICONERROR);
+        modalMessageBox(panel, L"Could not update your Startup shortcut.", L"Compact Spectrum", MB_ICONERROR);
     checkStartup();
 }
 
@@ -57,13 +57,13 @@ static void preset(int save) {
     // Serialize slot changes with the existing asynchronous profile writer.
     finishSave(1);
     if (writer) {
-        MessageBoxW(panel, L"Could not access the presets. Try again.", L"Compact Spectrum", MB_ICONERROR);
+        modalMessageBox(panel, L"Could not access the presets. Try again.", L"Compact Spectrum", MB_ICONERROR);
         return;
     }
     static Preset p;
     BOOL found = *ini && GetPrivateProfileStructW(L"Presets", slots[slot], &p, sizeof p, ini);
     if (save) {
-        if (found && MessageBoxW(panel, L"Replace this preset?", L"Compact Spectrum",
+        if (found && modalMessageBox(panel, L"Replace this preset?", L"Compact Spectrum",
                                  MB_YESNO | MB_DEFBUTTON2) != IDYES)
             return;
         p.settings = opt;
@@ -84,19 +84,19 @@ static void preset(int save) {
             ok = publishProfile(temp, ok);
         }
         if (!ok)
-            MessageBoxW(panel, L"Could not save the preset.", L"Compact Spectrum", MB_ICONERROR);
+            modalMessageBox(panel, L"Could not save the preset.", L"Compact Spectrum", MB_ICONERROR);
         else
             presetHint = "Preset saved locally.";
         return;
     }
     if (!found || !validSettings(p.settings) || !validOptions(p.options) ||
         (unsigned)p.primary >= MODE_COUNT) {
-        MessageBoxW(panel, L"Save a preset to this slot first.", L"Compact Spectrum", MB_ICONINFORMATION);
+        modalMessageBox(panel, L"Save a preset to this slot first.", L"Compact Spectrum", MB_ICONINFORMATION);
         return;
     }
     p.path[2047] = 0;
     if (!loadMedia(p.path)) {
-        MessageBoxW(panel, L"Background unavailable. Current settings kept.", L"Compact Spectrum",
+        modalMessageBox(panel, L"Background unavailable. Current settings kept.", L"Compact Spectrum",
                     MB_ICONWARNING);
         return;
     }

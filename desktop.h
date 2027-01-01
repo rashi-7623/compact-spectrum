@@ -302,7 +302,7 @@ static void trayMenu(void) {
     AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
     AppendMenuA(menu, MF_STRING, 3, "Exit");
     SetForegroundWindow(panel && IsWindowVisible(panel) ? panel : window);
-    int k = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, window, NULL);
+    int k = modalPopup(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, window, NULL);
     DestroyMenu(menu);
     PostMessageW(window, WM_NULL, 0, 0);
     if (k == 1) openPanel();
