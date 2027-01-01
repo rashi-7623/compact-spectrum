@@ -1,16 +1,15 @@
-
+#ifdef COMPACT_DESKTOP_FIXTURE
+#include "tests/desktop_preview.h"
+#else
 #include <shellapi.h>
-#include "desktop_native.h"
+#include <shlobj.h>
+#include <exdisp.h>
+static RECT savedRect;
+static int covered;
 static UINT taskCreated;
-static NOTIFYICONDATAW tray;
-static int trayRegistered,deskPending,deskMainHidden;
-#ifdef COMPACT_DESKTOP_MOCK_TEST
-static int deskWasVisible,deskExitRequested,deskRestoreExplicit;
+static HRGN previous;
 static ULONGLONG checkDesktop;
-#endif
-static const char desktopUnavailable[]="Desktop unavailable: real desktop safety has not been verified.";
-static const char *desktopHint;
-static ULONGLONG desktopNoticeUntil;
+static NOTIFYICONDATAW tray;
 static void trayAdd(void) {
     tray.cbSize = sizeof tray;
     tray.hWnd = window;
@@ -19,147 +18,7 @@ static void trayAdd(void) {
     tray.uCallbackMessage = WM_APP + 1;
     tray.hIcon = LoadIconW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(101));
     lstrcpyW(tray.szTip, L"Compact Spectrum | Click for settings");
-    trayRegistered=Shell_NotifyIconW(NIM_ADD, &tray);
-}
-#ifdef COMPACT_DESKTOP_MOCK_TEST
-static void desktopSetOpacity(int value){
-    if(desktopLink.s){InterlockedExchange(&desktopLink.s->opacity,value);SetEvent(desktopLink.frame);}
-}
-static int desktopRecoveryAvailable(void){
-    // The potentially blocking shell icon-rectangle query is made by the
-    // bounded renderer process, never from the capture/controls main loop.
-    return trayRegistered&&hotkeyRegistered;
-}
-static void desktopUnlockHotkey(void){
-    if(hotkeyRegistered)UnregisterHotKey(window,42);
-    hotkeyRegistered=0;
-}
-static void desktopPaintState(void){
-    expanded=0;repaint=resetGraph=1;dockGeomValid=0;
-    if(panel)InvalidateRect(panel,NULL,FALSE);
-}
-static void desktopShowNormal(int userRequested){
-    if(deskMainHidden&&!deskWasVisible){deskMainHidden=0;return;} // owned hidden fixture / originally hidden state
-    if(deskMainHidden&&deskWasVisible&&(userRequested||!IsIconic(window))){
-        // Explicit Window requests may restore an iconic window, never steal
-        // the foreground. Automatic rollback respects Win+D's iconic state.
-        ShowWindow(window,SW_SHOWNOACTIVATE);
-        if(IsWindowVisible(window)&&!IsIconic(window))deskMainHidden=0;
-    }
-}
-static void desktopStop(const char *hint,int explicitReturn){
-    if(hint)desktopHint=hint;
-    deskRestoreExplicit|=explicitReturn||(desktopLink.s&&desktopLink.s->trialDeadline);
-    if(desktopLink.s){FLOW("desktop_stop",deRead(&desktopLink.s->stage),deRead(&desktopLink.s->status));deStop(&desktopLink);}
-    // Presentation and new writes stop immediately. The independent process
-    // must exit and its own child must disappear before controls can reattach.
-    if(locked){locked=0;desktopPaintState();changed();}
-    deskPending=0;
-    if(panel)InvalidateRect(panel,NULL,FALSE);
-}
-static void desktopInvalidate(void){
-    if(locked||deskPending)desktopStop("Desktop changed. Reopen Window from the tray; choose Desktop again to retry.",0);
-}
-static void desktopRestoreSavedRequest(void){
-    if(restoreLock){restoreLock=0;desktopHint="Saved Desktop request kept in Window; choose Desktop to verify the host.";changed();}
-}
-static void desktopShutdown(void){
-    if(desktopLink.s)deStop(&desktopLink);
-    // Final process teardown closes only the owned job. The renderer cannot
-    // outlive this job; normal user Exit uses the async ACK path first.
-    deCloseLink(&desktopLink);desktopUnlockHotkey();locked=deskPending=0;
-}
-static int desktopDeferExit(void){
-    if(!desktopLink.process)return 0;
-    deskExitRequested=1;desktopStop(NULL,0);return 1;
-}
-static void updateDesktop(void){
-    DesktopLink *l=&desktopLink;if(!l->process)return;
-    ULONGLONG now=GetTickCount64();
-    // Independent parent deadline; evaluated even if the renderer already
-    // expired and exited. This is confined to the explicit small trial.
-    if(!l->stopAt&&l->s&&deTrialExpired(l->s))
-        desktopStop("Timed Desktop trial completed. Returning to Window.",1);
-    if(l->stopAt||WaitForSingleObject(l->process,0)==WAIT_OBJECT_0){
-        DesktopShared *s=l->s;
-        if(!l->stopAt)desktopStop("Desktop renderer stopped. Use the tray to return to Window.",0);
-        if(dePollExit(l)){
-            int requested=deskRestoreExplicit,reason=s?deRead(&s->reason):E1_ADAPTER_ERROR;
-            if(requested||reason==E1_RECOVERY_MISSING||!trayRegistered)desktopShowNormal(requested);
-            int restored=s&&deMainUnmodified(s)&&trayRegistered&&(!requested||!deskMainHidden);
-            int forced=l->terminating||l->blocked;
-            FLOW("desktop_exit",s?deRead(&s->stage):0,reason);FLOW("desktop_cleanup",forced,restored);
-            deCloseLink(l);deskRestoreExplicit=0;deskPending=locked=0;
-            if(!restored){desktopShowNormal(0);l->blocked=1;desktopHint="Desktop recovery could not be verified. Reattachment is disabled until restart.";}
-            else if(forced)desktopHint="Renderer stopped at deadline. Window is available; restart to retry.",l->blocked=1;
-            else if(requested)desktopHint="Window mode restored.";
-            else if(reason==E1_DPI_MISMATCH||reason==E1_MONITOR_UNPROVEN)desktopHint="Desktop requires a matching DPI on one monitor. Window kept.";
-            else if(reason==E1_RECOVERY_MISSING)desktopHint="Desktop recovery route was lost. Window kept.";
-            else if(reason!=E1_USER_UNLOCK)desktopHint="Desktop host or renderer verification failed. Window remains available.";
-            // On a non-user failure keep the existing recovery hotkey only
-            // while the main is still hidden. Win+D must not force it forward.
-            if(!deskMainHidden)desktopUnlockHotkey();
-            desktopPaintState();changed();
-            if(deskExitRequested){deskExitRequested=0;PostMessageW(window,WM_CLOSE,0,0);}
-        }else if(l->blocked){
-            desktopHint="Desktop cleanup is unconfirmed. Reattachment is disabled until restart.";
-            desktopShowNormal(0);if(panel)InvalidateRect(panel,NULL,FALSE);
-        }
-        return;
-    }
-    DesktopShared *s=l->s;LONG status=deRead(&s->status);
-    if(status==DE_STOPPING||status==DE_FAILED||status==DE_DONE||now-deHeartbeat(s)>(locked?1000:1750)){
-        desktopStop("Desktop host or renderer could not be verified. Use tray / Ctrl+Alt+M for Window.",0);return;
-    }
-    if(now>=checkDesktop){
-        checkDesktop=now+250;
-        if(!desktopRecoveryAvailable()||!deMainUnmodified(s)){
-            InterlockedExchange(&s->recovery,0);
-            desktopStop("Desktop recovery route or Window state changed; choose Window from the tray.",0);return;
-        }
-    }
-    if(deskPending&&status==DE_ACTIVE&&!modalDepth){
-        // The child already verified exact Z, bounds and visibility. The
-        // original main is hidden, never resized or reparented.
-        monitorRect=(RECT){s->target.l,s->target.t,s->target.r,s->target.b};
-        FLOW("desktop_active",s->w,s->h);locked=1;deskPending=0;deskMainHidden=1;
-        ShowWindow(window,SW_HIDE);desktopPaintState();changed();
-        desktopHint="Behind icons. Tray / Ctrl+Alt+M returns to Window.";
-    }
-}
-#else
-static void desktopSetOpacity(int value){(void)value;}
-static void desktopStop(const char *hint,int explicitReturn){
-    (void)hint;(void)explicitReturn;
-    locked=deskPending=deskMainHidden=0;
-}
-static void desktopInvalidate(void){}
-static void desktopRestoreSavedRequest(void){
-    if(restoreLock){restoreLock=0;desktopHint=desktopUnavailable;changed();}
-}
-static void desktopShutdown(void){locked=deskPending=deskMainHidden=0;}
-static int desktopDeferExit(void){return 0;}
-static void updateDesktop(void){
-    if(desktopNoticeUntil&&GetTickCount64()>=desktopNoticeUntil){
-        desktopNoticeUntil=0;repaint=1;
-    }
-}
-#endif
-// All public and legacy routes are closed, including test builds' ordinary UI.
-// Only the owned mock fixtures call the experimental adapter directly.
-static void setLock(int value){
-#ifdef COMPACT_DESKTOP_MOCK_TEST
-    if(!value&&desktopLink.process){desktopStop(NULL,1);return;}
-#endif
-    if(value){
-        desktopHint=desktopUnavailable;
-        desktopNoticeUntil=GetTickCount64()+3000;
-    }else{
-        desktopNoticeUntil=0;
-        desktopHint=NULL;
-    }
-    repaint=1;
-    if(panel)InvalidateRect(panel,NULL,FALSE);
+    Shell_NotifyIconW(NIM_ADD, &tray);
 }
 static void changeMode(int m) {
     dockReplacePrimary(m);
@@ -179,12 +38,263 @@ static void shortcutMode(int id) {
     changed();
     if (panel) InvalidateRect(panel, NULL, FALSE);
 }
+// Read the desktop through Explorer's public folder-view interface. Coordinates
+// are relative to the shell view, which may span negative monitor coordinates.
+static BOOL CALLBACK findDesktopList(HWND host, LPARAM target) {
+    HWND view = FindWindowExW(host, NULL, L"SHELLDLL_DefView", NULL);
+    if (view) {
+        HWND icons = FindWindowExW(view, NULL, L"SysListView32", NULL);
+        if (icons) {
+            *(HWND *)target = icons;
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+static HRGN desktopIcons(void) {
+    IShellWindows *shell = NULL;
+    IDispatch *desktop = NULL;
+    IServiceProvider *services = NULL;
+    IShellBrowser *browser = NULL;
+    IShellView *view = NULL;
+    IFolderView2 *folder = NULL;
+    VARIANT location = {0}, empty = {0};
+    V_VT(&location) = VT_I4;
+    V_I4(&location) = CSIDL_DESKTOP;
+    LONG unused;
+    HWND hwnd = NULL;
+    POINT origin = {0}, spacing = {0};
+    DWORD flags = 0;
+    HRGN icons = NULL;
+    int count, ok = 0;
+#define SHELL_OK(call)                                                                                       \
+    if ((call) != S_OK) goto done
+    SHELL_OK(CoCreateInstance(&CLSID_ShellWindows, NULL, CLSCTX_LOCAL_SERVER, &IID_IShellWindows,
+                              (void **)&shell));
+    SHELL_OK(IShellWindows_FindWindowSW(shell, &location, &empty, SWC_DESKTOP, &unused, SWFO_NEEDDISPATCH,
+                                        &desktop));
+    SHELL_OK(IDispatch_QueryInterface(desktop, &IID_IServiceProvider, (void **)&services));
+    SHELL_OK(IServiceProvider_QueryService(services, &SID_STopLevelBrowser, &IID_IShellBrowser,
+                                           (void **)&browser));
+    SHELL_OK(IShellBrowser_QueryActiveShellView(browser, &view));
+    // IOleWindow::GetWindow can reject cross-apartment calls. Use the
+    // desktop list for the origin only, and IFolderView2 for item positions.
+    EnumWindows(findDesktopList, (LPARAM)&hwnd);
+    if (!hwnd || !ClientToScreen(hwnd, &origin)) {
+        origin.x = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        origin.y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    }
+    SHELL_OK(IShellView_QueryInterface(view, &IID_IFolderView2, (void **)&folder));
+    SHELL_OK(IFolderView2_ItemCount(folder, SVGIO_ALLVIEW, &count));
+    IFolderView2_GetCurrentFolderFlags(folder, &flags);
+    if (flags & FWF_NOICONS) count = 0;
+    if (IFolderView2_GetSpacing(folder, &spacing) != S_OK || spacing.x <= 0 || spacing.y <= 0) {
+        spacing.x = GetSystemMetrics(SM_CXICONSPACING);
+        spacing.y = GetSystemMetrics(SM_CYICONSPACING);
+    }
+    icons = CreateRectRgn(0, 0, 0, 0);
+    if (!icons) goto done;
+    // Include the text beneath each icon. Some view modes report the image's
+    // leading edge, others the cell's, so leave room on the left for labels.
+    int iconSize = GetSystemMetrics(SM_CXICON);
+    FOLDERVIEWMODE viewMode;
+    IFolderView2_GetViewModeAndIconSize(folder, &viewMode, &iconSize);
+    int inset = max(0, spacing.x - iconSize) / 2;
+    for (int i = 0; i < count; ++i) {
+        PITEMID_CHILD item = NULL;
+        POINT p;
+        SHELL_OK(IFolderView2_Item(folder, i, &item));
+        HRESULT hr = IFolderView2_GetItemPosition(folder, item, &p);
+        CoTaskMemFree(item);
+        SHELL_OK(hr);
+        p.x += origin.x;
+        p.y += origin.y;
+        HRGN cell = CreateRectRgn(p.x - inset - 3, p.y - 4, p.x + spacing.x + 3, p.y + spacing.y + 4);
+        if (!cell) goto done;
+        int result = CombineRgn(icons, icons, cell, RGN_OR);
+        DeleteObject(cell);
+        if (result == ERROR) goto done;
+    }
+    ok = 1;
+done:
+#undef SHELL_OK
+    if (folder) IFolderView2_Release(folder);
+    if (view) IShellView_Release(view);
+    if (browser) IShellBrowser_Release(browser);
+    if (services) IServiceProvider_Release(services);
+    if (desktop) IDispatch_Release(desktop);
+    if (shell) IShellWindows_Release(shell);
+    if (!ok && icons) DeleteObject(icons);
+    return ok ? icons : NULL;
+}
+// Explorer can stall during a restart. Never wait for it in the audio or UI loop.
+static SRWLOCK iconLock = SRWLOCK_INIT;
+static HRGN iconMask;
+static int scanningIcons, discardIcons;
+static ULONGLONG scanAt;
+static DWORD WINAPI scanIcons(void *unused) {
+    (void)unused;
+    HRGN fresh = NULL;
+    if (SUCCEEDED(CoInitializeEx(NULL, COINIT_MULTITHREADED))) {
+        fresh = desktopIcons();
+        CoUninitialize();
+    }
+    AcquireSRWLockExclusive(&iconLock);
+    if (fresh && !discardIcons) {
+        if (iconMask) DeleteObject(iconMask);
+        iconMask = fresh;
+    } else if (fresh)
+        DeleteObject(fresh);
+    scanningIcons = 0;
+    ReleaseSRWLockExclusive(&iconLock);
+    return 0;
+}
+static void clearDesktopRegions(void) {
+    if (previous) DeleteObject(previous);
+    previous = NULL;
+    AcquireSRWLockExclusive(&iconLock);
+    discardIcons = 1;
+    if (iconMask) DeleteObject(iconMask);
+    iconMask = NULL;
+    scanAt = 0;
+    ReleaseSRWLockExclusive(&iconLock);
+}
+static void subtractIcons(HRGN region) {
+    static int dragging, wasDown;
+    int down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+    if (down && !wasDown) {
+        POINT p;
+        WCHAR name[64];
+        dragging = GetCursorPos(&p) && GetClassNameW(WindowFromPoint(p), name, 64) &&
+                   !lstrcmpW(name, L"SysListView32");
+    }
+    if (!down && dragging) {
+        scanAt = 0;
+        dragging = 0;
+    }
+    wasDown = down;
+    AcquireSRWLockExclusive(&iconLock);
+    if (!scanningIcons && GetTickCount64() >= scanAt) {
+        discardIcons = 0;
+        scanAt = GetTickCount64() + 3000;
+        scanningIcons = QueueUserWorkItem(scanIcons, NULL, WT_EXECUTEDEFAULT);
+    }
+    if (iconMask) {
+        OffsetRgn(region, monitorRect.left, monitorRect.top);
+        CombineRgn(region, region, iconMask, RGN_DIFF);
+        OffsetRgn(region, -monitorRect.left, -monitorRect.top);
+    } else {
+        // Before the first successful query, reserve the default icon columns.
+        HRGN strip =
+            CreateRectRgn(0, 0, 2 * GetSystemMetrics(SM_CXICONSPACING), monitorRect.bottom - monitorRect.top);
+        if (strip) {
+            CombineRgn(region, region, strip, RGN_DIFF);
+            DeleteObject(strip);
+        }
+    }
+    ReleaseSRWLockExclusive(&iconLock);
+}
+// Exclude application windows and any auto-hide taskbars that have slid into view.
+static BOOL CALLBACK subtractApp(HWND h, LPARAM data) {
+    if (h == window || h == deskTools || !IsWindowVisible(h) || IsIconic(h)) return TRUE;
+    WCHAR name[128];
+    GetClassNameW(h, name, 128);
+    if (!lstrcmpW(name, L"Progman") || !lstrcmpW(name, L"WorkerW") || !lstrcmpW(name, L"tooltips_class32") ||
+        !lstrcmpW(name, L"SysShadow"))
+        return TRUE;
+    DWORD cloaked = 0;
+    DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloaked, sizeof cloaked);
+    if (cloaked) return TRUE;
+    RECT r;
+    if (FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof r)) && !GetWindowRect(h, &r))
+        return TRUE;
+    if (!IntersectRect(&r, &r, &monitorRect)) return TRUE;
+    OffsetRect(&r, -monitorRect.left, -monitorRect.top);
+    HRGN cut = CreateRectRgnIndirect(&r);
+    if (!cut) return TRUE;
+    int result = CombineRgn((HRGN)data, (HRGN)data, cut, RGN_DIFF);
+    DeleteObject(cut);
+    return result != NULLREGION;
+}
+static void updateDesktop(void) {
+    if (!locked || GetTickCount64() < checkDesktop) return;
+    checkDesktop = GetTickCount64() + 90;
+    if (IsIconic(window) || !IsWindowVisible(window)) ShowWindow(window, SW_SHOWNOACTIVATE);
+    MONITORINFO mi = {sizeof mi};
+    if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mi)) return;
+    RECT a = mi.rcWork;
+    int pad = max(0, min(100, style.desktopMargin));
+    pad = min(pad, max(0, min(a.right - a.left - 100, a.bottom - a.top - 70) / 2));
+    InflateRect(&a, -pad, -pad);
+    int w = a.right - a.left, h = a.bottom - a.top;
+    if (!EqualRect(&a, &monitorRect)) {
+        monitorRect = a;
+        scanAt = 0;
+        SetWindowPos(window, HWND_TOPMOST, a.left, a.top, w, h,
+                     SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
+    }
+    HRGN region = CreateRectRgn(0, 0, w, h);
+    if (!region) return;
+    EnumWindows(subtractApp, (LPARAM)region);
+    RECT visible;
+    if (style.iconSafe) subtractIcons(region);
+    covered = GetRgnBox(region, &visible) == NULLREGION;
+    if (!previous || !EqualRgn(region, previous)) {
+        if (!previous) previous = CreateRectRgn(0, 0, 0, 0);
+        CombineRgn(previous, region, NULL, RGN_COPY);
+        if (!SetWindowRgn(window, region, TRUE)) {
+            DeleteObject(region);
+            if (previous) DeleteObject(previous);
+            previous = NULL;
+        }
+        repaint = 1;
+    } else
+        DeleteObject(region);
+}
+static void setLock(int value) {
+    if (value == locked) return;
+    covered = 0;
+    if (value) {
+        if (IsIconic(window) || IsZoomed(window)) ShowWindow(window, SW_RESTORE);
+        GetWindowRect(window, &savedRect);
+        locked = 1;
+        expanded = 0;
+        SetWindowLongPtrW(window, GWL_STYLE, WS_POPUP | WS_VISIBLE);
+        SetWindowLongPtrW(window, GWL_EXSTYLE,
+                          WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_APPWINDOW | WS_EX_NOACTIVATE);
+        hotkeyRegistered = RegisterHotKey(window, 42, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'M');
+        SetRectEmpty(&monitorRect);
+        checkDesktop = 0;
+        updateDesktop();
+    } else {
+        if (deskTools) ShowWindow(deskTools, SW_HIDE);
+        if (hotkeyRegistered) UnregisterHotKey(window, 42);
+        hotkeyRegistered = 0;
+        SetWindowRgn(window, NULL, TRUE);
+        clearDesktopRegions();
+        SetWindowLongPtrW(window, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_VISIBLE);
+        SetWindowLongPtrW(window, GWL_EXSTYLE, WS_EX_LAYERED | WS_EX_APPWINDOW);
+        int w = opt.width, h = opt.height;
+        SetWindowPos(window, pin ? HWND_TOPMOST : HWND_NOTOPMOST, savedRect.left, savedRect.top,
+                     savedRect.right - savedRect.left, savedRect.bottom - savedRect.top,
+                     SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOACTIVATE);
+        locked = 0;
+        if (dock.anchor)
+            snapTo(dock.anchor, -1);
+        else
+            resizeMain(w, h);
+    }
+    appearance();
+    changed();
+    resetGraph = 1;
+    if (panel) InvalidateRect(panel, NULL, FALSE);
+}
 static void trayMenu(void) {
     HMENU menu = CreatePopupMenu();
     POINT p;
     GetCursorPos(&p);
     AppendMenuA(menu, MF_STRING, 1, "Settings...");
-    AppendMenuA(menu, MF_STRING | MF_GRAYED, 2, "Desktop unavailable");
+    AppendMenuA(menu, MF_STRING, 2, locked ? "Unlock desktop" : "Lock to desktop");
     AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
     for (int i = 0; i < MODE_COUNT; i++)
         AppendMenuA(menu, MF_STRING | ((i == LEVELS ? opt.meters : (int)mode == i) ? MF_CHECKED : 0), 10 + i,
@@ -196,7 +306,8 @@ static void trayMenu(void) {
     DestroyMenu(menu);
     PostMessageW(window, WM_NULL, 0, 0);
     if (k == 1) openPanel();
-    if (k == 2) setLock(!(locked||deskPending||deskMainHidden));
-    if (k == 3) PostMessageW(window,WM_CLOSE,0,0);
+    if (k == 2) setLock(!locked);
+    if (k == 3) DestroyWindow(window);
     if (k >= 10 && k < 10 + MODE_COUNT) shortcutMode(k - 10);
 }
+#endif

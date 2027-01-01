@@ -161,7 +161,11 @@ static void drawStrip(int w, int corner) {
                            "Peaks",
                            "Settings",
 
+#ifdef COMPACT_DESKTOP_FIXTURE
                            "Desktop unavailable",
+#else
+                           "Desktop mode",
+#endif
                            "Fit monitor width",
                            layout.shape == TILES    ? "Arrange in a row"
                            : layout.shape == ACROSS ? "Stack vertically"
@@ -171,7 +175,11 @@ static void drawStrip(int w, int corner) {
     for (int i = 0; i < (narrowStrip ? 5 : 7); i++) {
         int id = toolAt(i);
         int x = splitTools ? (toolLeft(i, w) + toolRight(i, w)) / 2 : px(22 + 30 * i);
+#ifdef COMPACT_DESKTOP_FIXTURE
         COLORREF ink = id==QUICK_DESKTOP?DIM:((id == 2 && pin) || (id == 3 && paused) ? GREEN : WHITE);
+#else
+        COLORREF ink = (id == 2 && pin) || (id == 3 && paused) ? GREEN : WHITE;
+#endif
         if (hover == id)
             pill(x - px(12), y - px(12), px(24), px(24), opt.light ? RGB(222, 222, 222) : RGB(56, 56, 56));
         quickIcon(x, y, id, ink);
@@ -239,3 +247,94 @@ static void drawToolbar(int w, int h) {
     overlay(&barLayer, w, h, 0);
     overlay(&cornerLayer, w, h, 1);
 }
+#ifndef COMPACT_DESKTOP_FIXTURE
+
+// The wallpaper remains click-through. A separate, small, owned control
+// only occupies visible desktop space clear of icons and other windows.
+static LRESULT CALLBACK deskProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT ps;
+        HDC old = dc;
+        dc = BeginPaint(h, &ps);
+        box(0, 0, px(102), px(34), BG);
+        quickIcon(px(17), px(16), QUICK_DESKTOP, GREEN);
+        quickIcon(px(51), px(16), QUICK_SETTINGS, WHITE);
+        quickIcon(px(85), px(16), 0, WHITE);
+        EndPaint(h, &ps);
+        dc = old;
+        return 0;
+    }
+    if (msg == WM_LBUTTONDOWN) {
+        int x = GET_X_LPARAM(lp);
+        if (x < px(34))
+            setLock(0);
+        else if (x < px(68))
+            openPanel();
+        else
+            PostMessageW(window, WM_CLOSE, 0, 0);
+        return 0;
+    }
+    if (msg == WM_RBUTTONUP) {
+        trayMenu();
+        return 0;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+static void updateDeskTools(void) {
+    if (!locked) return;
+    static ULONGLONG poll;
+    ULONGLONG now = GetTickCount64();
+    if (now < poll) return;
+    poll = now + 60;
+    POINT p;
+    if (!previous || covered || !GetCursorPos(&p) || !ScreenToClient(window, &p) ||
+        !PtInRegion(previous, p.x, p.y)) {
+        if (deskTools && IsWindowVisible(deskTools)) ShowWindow(deskTools, SW_HIDE);
+        return;
+    }
+    int width = px(102), height = px(34);
+    RECT a;
+    if (deskTools && IsWindowVisible(deskTools)) {
+        GetWindowRect(deskTools, &a);
+        OffsetRect(&a, -monitorRect.left, -monitorRect.top);
+        if (PtInRect(&a, p) && PtInRegion(previous, a.left, a.top) &&
+            PtInRegion(previous, a.right - 1, a.bottom - 1))
+            return;
+    }
+    int x = px(9), y = px(9), found = 0;
+    HRGN mask = CreateRectRgn(0, 0, 0, 0);
+    for (; y + height < monitorRect.bottom - monitorRect.top && !found; y += height) {
+        for (x = px(9); x + width < monitorRect.right - monitorRect.left; x += px(24)) {
+            SetRectRgn(mask, x, y, x + width, y + height);
+            if (CombineRgn(mask, mask, previous, RGN_DIFF) == NULLREGION) {
+                found = 1;
+                break;
+            }
+        }
+    }
+    DeleteObject(mask);
+    if (!found) {
+        if (deskTools) ShowWindow(deskTools, SW_HIDE);
+        return;
+    }
+    if (!deskTools) {
+        WNDCLASSW wc = {0};
+        wc.hInstance = GetModuleHandleW(NULL);
+        wc.lpfnWndProc = deskProc;
+        wc.hCursor = LoadCursor(NULL, IDC_HAND);
+        wc.lpszClassName = L"CompactDesktopActions";
+        RegisterClassW(&wc);
+        deskTools = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wc.lpszClassName,
+                                    L"Window / Settings / Close", WS_POPUP, 0, 0, width, height, window, NULL,
+                                    wc.hInstance, NULL);
+    }
+    x += monitorRect.left;
+    y += monitorRect.top - height;
+    if (IsWindowVisible(deskTools) && GetWindowRect(deskTools, &a) && a.left == x && a.top == y &&
+        a.right - x == width)
+        return;
+    SetWindowRgn(deskTools, CreateRoundRectRgn(0, 0, width + 1, height + 1, height, height), FALSE);
+    SetWindowPos(deskTools, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    InvalidateRect(deskTools, NULL, FALSE);
+}
+#endif

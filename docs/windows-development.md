@@ -1,6 +1,16 @@
 # Compact Spectrum for Windows
 
-## Current checkpoint: local integrated candidate (not a release)
+## Local delivery rule
+
+For Windows development, deliver verified changes through the existing Compact.exe and the user's usual shortcut by default. Use isolated profiles and separate builds during development. Keep a working feature in place when its proposed replacement is unverified. Never silently disable it in the normal app. A preview-only handoff is appropriate when explicitly requested or when a concrete blocker prevents integration. Explain that blocker.
+
+## Current checkpoint: normal Windows app
+
+The normal app retains the legacy click-through Desktop overlay, icon protection, opacity, tray controls and Ctrl+Alt+M recovery. The experimental behind-icons renderer stays confined to tests. The normal app includes modal refresh, Waveform and gradient edits, docking, meter menus and media contrast. Use the existing normal profile. Preview settings are separate and never silently imported.
+
+Next: verify legacy Desktop entry and recovery on a real desktop, then measure stationary holds with audio and laptop video frame pacing. The archived preview measurements below are historical, not performance claims for the normal executable.
+
+## Historical CS01Flow preview
 
 The 0.1.3 Alpha distribution issue remains open: quarantine was reported on a second device. A local preview is not a signed release or an assurance about anti-malware detection. See [Windows packaging](build.md#windows-x64).
 
@@ -65,7 +75,7 @@ CPU is the capacity share of all 12 logical processors, not a one-core percentag
 
 The owner's laptop, physical mixed-monitor 100/150/200% DPI, long-held mouse button, real WASAPI/timestamps, perceptual smoothness, high-refresh FPS, and physical storage power loss remain unverified.
 
-## Desktop safety and release boundary
+## Experimental renderer safety and release boundary
 
 The archived, unreleased experimental behind-icons design is not the former topmost overlay with icon-shaped holes. It requires a freshly verified single-monitor, raised desktop, matching session/desktop/PMv2, known Explorer identity and accurate work area. Unknown, competing or changed hosts fail closed. Main/control/tray remain top-level; only an owned nonactivating layered child is attached. The renderer is the same app in a restricted internal mode, in a single-process owned kill-on-close job assigned before resume. Two frame mailbox slots use nonblocking publication with a monotonic sequence in each private ticket; older frames cannot rewind the presented frame. Ineligible hosts, input uncertainty, lost recovery and stale renderer halt publication and remove the owned process/child. No shell private messages, Explorer restart, workspace/wallpaper modification or privilege bypass. Older saved Desktop requests open Window; no automatic attachment retry.
 
@@ -81,7 +91,7 @@ This is a feature limitation, not a successful Wallpaper Engine-like implementat
 
 See [build prerequisites](build.md). From the repository root build a named preview instead of the normal binary:
 
-    .\build.ps1 -Output Preview-CS01Flow-safe.exe -Test
+    .\build.ps1 -Output native/Compact.exe -Test
     blood check
     blood test
     blood lint
@@ -101,17 +111,12 @@ Optional COMPACT_FLOW_TRACE is a process-local, bounded new-file diagnostic (32,
 
 ## Final local handoff and rollback
 
-A satisfactory named preview is not the ordinary executable. Do not change Compact.exe or its settings until the final separate adoption gate:
+1. Stage Compact.exe under native/ and run the Windows tests, including -TestUI, plus Blood check, test and lint. Verify product metadata and test the intended feature paths. Keep test data separate.
+2. Back up the executable and settings outside Git and verify both hashes. Record the shortcut target. Close only the relevant running instance normally, preserving its latest settings. If no clean exit is possible, defer replacement.
+3. Replace the normal executable atomically, preserve settings and shortcuts, then launch through the usual shortcut. Verify the running path, hash and responsiveness. Leave the app usable. If startup fails, restore the verified previous executable after exit. Preserve any changed settings before recovery.
+4. Keep local integration separate from publication. Pushing, tagging and releasing require separate authorization. Keep the signed packaging guard and security checks intact.
 
-1. Confirm the final repository commit and clean status, candidate hash and source/test manifest correspond exactly. Record Desktop adoption decision, all actual and unexecuted tests and unresolved issues.
-2. Generate a separate staged final output named Compact.exe, not the normal pathname. Verify its actual version/resource identity, executable product code/configuration against accepted candidate, correct compiler runtime/manifest and existing signature guard. Basename-dependent metadata may differ; compare and explain differences instead of assuming equivalence.
-3. Confirm the ordinary program is stopped without disturbing the user, preserve a verified byte-identical backup of its old executable outside Git, and capture hashes of normal settings, backup and shortcut. The normal profile is not a test input. If prerequisites fail, deliver the separately verified preview and stop.
-4. Replace only the intended executable after approval, no normal-app launch or configuration change. Read back executable hash/version, old backup, settings and shortcut hashes. If a rollback is required and authorized, verify the app is stopped, then restore the exact reviewed old backup. Never reset the profile or discard unknown INI keys as a workaround.
-5. Distribution remains a separate signed-release and Defender review gate. The existing certificate requirement in package-windows.ps1 is mandatory. Unsigned local test packages are not a distribution workaround; do not restore quarantined files or weaken system security.
-
-Record the exact selected candidate, real completed interactions, and unresolved tasks. An app-bound automation surface cannot prove physical behind-icons input or a long-press duration it cannot observe.
-
-**Current verification and deliverable:** Preview-CS01Flow-safe.exe (442,880 bytes, SHA-256 E68ABED0442CDF648783A822F69E825430606206DF711B4DDBC6AACC5CF25749), GUI x64, 0.1.3 metadata, original filename Preview-CS01Flow-safe.exe. Built from the reviewed A–E2 commits based on 2ee8433 plus the local safe gate and test sources. Final recorded status is in the external evidence manifest; this document does not assert approval before the independent review or a subsequent revision. The ordinary Compact.exe and profile are not replaced. The -Test build, Blood check/test/lint, 14 production gate checks, two invalid internal-command invocations and the same-PCM 950-frame native/Blood comparison passed. The compiler warns of an inert unused legacy hotkey variable; no registration API is linked into the production executable. The compile-only manual UI test and missing physical checks are not passes. The final candidate is a local preview, not a signed or published release. Until independent final approval and local commit, the candidate changes remain uncommitted.
+The isolated Win32 UI regression now checks the canonical layout and actual controls. The legacy Desktop profile test checks the saved request and paired preset records without attaching to Explorer. The Window-only regression is compiled separately with COMPACT_DISABLED_TEST.
 
 ## Requirement and evidence index
 

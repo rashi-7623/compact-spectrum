@@ -438,13 +438,12 @@ static void bgRead(void){
            opt.opacity==83&&style.desktopOpacity==67&&work.paint[STEREO].palette==EMBER&&work.paint[SCOPE].palette==SHARED&&policyMatches(&policyExpected[i])&&bgSlots(12));
     }
     ck("Reset Mono default local, unaffected custom explicit slot records",(resetVisual(&style,SCOPE),work.paint[SCOPE].palette==MONO)&&bgSlots(12));
-    // An old desktop request is recognized, then cleared safely without
-    // renderer creation or altering the saved user placement/presets.
+    // Load the saved request without starting a real desktop overlay in this fixture.
     WritePrivateProfileStringW(L"Compact",L"desktop",L"1",ini);loadSettings();
-    ck("Legacy desktop ID read but no implicit renderer startup",restoreLock&&!locked);
-    desktopRestoreSavedRequest();save();
-    ck("Persisted Desktop request clears to Window without touching paired extension slots",!restoreLock&&!locked&&
-        GetPrivateProfileIntW(L"Compact",L"desktop",9,ini)==0&&bgWire(L"Compact",L"background2",bgExpected[12])&&bgSlots(12));
+    ck("Legacy desktop request survives loading",restoreLock&&!locked);
+    locked=1;save();locked=0;loadSettings();
+    ck("Desktop round trip preserves paired extension slots",restoreLock&&!locked&&
+        GetPrivateProfileIntW(L"Compact",L"desktop",9,ini)==1&&bgWire(L"Compact",L"background2",bgExpected[12])&&bgSlots(12));
 
 }
 

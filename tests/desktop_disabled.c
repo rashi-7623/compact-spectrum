@@ -1,6 +1,7 @@
-/* Safe production path fixture, deliberately without COMPACT_UI_TEST.
+/* Archived Window-only preview fixture, deliberately without COMPACT_UI_TEST.
  * Hidden owned STATIC windows only; no real app startup, audio, shell
  * discovery, input injection or work profile. Direct callback calls only. */
+#define COMPACT_DISABLED_TEST
 #include "../windows.c"
 void meter_analyze(const double *a,size_t an,const double*b,size_t bn,double*c,size_t cn,
                    double*d,size_t dn,double*e,size_t en){
@@ -8,7 +9,7 @@ void meter_analyze(const double *a,size_t an,const double*b,size_t bn,double*c,s
     abort(); // any unexpected actual analysis invalidates this fixture
 }
 #ifdef COMPACT_DESKTOP_MOCK_TEST
-#error Must test exactly the production gate
+#error Must test the archived preview gate
 #endif
 static int checks,bad;
 static void ck(const char*s,int ok){printf("%s %s\n",ok?"PASS":"FAIL",s);checks++;bad+=!ok;}
