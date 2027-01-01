@@ -47,6 +47,7 @@ Hover or press **Tab** to reveal the toolbar. Right-click a meter for its main a
 
 ## Troubleshooting
 
+- **Chrome says "virus detected" / Defender blocks it?** The alpha is unsigned and rarely downloaded, so Chrome and Windows Defender may flag it on reputation alone. In Chrome open **chrome://downloads**, choose **Keep**, then **Keep anyway**. If Defender quarantines it, open **Windows Security > Virus & threat protection > Protection history**, select the Compact Spectrum entry, and choose **Allow**. Verify the ZIP against the SHA-256 linked above before running it.
 - **Flat graphs?** Check that the player uses the default output and press **Space** if the display is frozen.
 - **Settings open instead of a second window?** Compact Spectrum runs one instance. Look for the existing window or tray icon.
 - **Updating?** Quit the running copy before replacing the extracted files. Settings and presets live in `%LOCALAPPDATA%\CompactSpectrum`. Back up that folder before trying an alpha.
