@@ -23,4 +23,6 @@ To remove the app, disable Start at sign-in if enabled, exit and delete
 the extracted folder. Keep the settings folder to preserve presets.
 
 MIT license. See LICENSE.txt.
+Windows builds may embed LLVM compiler-rt stack guard code, licensed under
+Apache-2.0 with LLVM Exceptions (https://llvm.org/LICENSE.txt).
 https://github.com/rashi-7623/compact-spectrum/releases

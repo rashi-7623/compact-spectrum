@@ -88,7 +88,8 @@ static struct {
     CsgBank gradients;
     int writeGradients;
     DTVState tree;
-    int writeTree;
+    DTPPolicy policy;
+    int writeTree,writePolicy,preservePolicy;
     Dock dock;
     Dynamics dynamics;
     Visual style;
@@ -159,7 +160,8 @@ static DWORD WINAPI storeProfile(void *unused) {
     ok &= WRITE(L"workspace1", workspace);
     if (pending.writeGradients) ok &= writeGradientRecord(temp, L"Compact", L"gradient1", &pending.gradients);
     ok &= WRITE(L"arrangement1", arrangement);
-    if(pending.writeTree)ok &= writeDockRecord(temp,L"Compact",L"tree2",&pending.tree);
+    if(pending.writeTree)ok &= writeDockPair(temp,L"Compact",L"tree2",L"Compact",L"dockPolicy1",
+                                             &pending.tree,pending.policy,pending.writePolicy,pending.preservePolicy);
     ok &= WritePrivateProfileStringW(L"Compact", L"desktop", pending.locked ? L"1" : L"0", temp);
     if (pending.locked) ok &= WRITE(L"monitor", monitor);
     WCHAR number[12];
@@ -177,6 +179,7 @@ static void finishSave(int wait) {
     writer = NULL;
     saveFailed = !ok;
     if (ok && pending.writeGradients) gradientRecordKnown = 1;
+    if (ok && pending.writePolicy) dockPolicyKnown = 1;
     if (!ok) {
         dirty = 1;
         saveAt = GetTickCount64() + 2000;
@@ -187,6 +190,10 @@ static void saveSettings(void) {
     if (!dirty || writer) return;
     pending.writeTree=dockSnapshot(&pending.tree);
     if(dockPersist&&!dockOpaque&&!pending.writeTree){saveFailed=1;saveAt=GetTickCount64()+2000;return;}
+    pending.policy=dockPolicy;
+    pending.preservePolicy=dockPolicyOpaque;
+    pending.writePolicy=pending.writeTree&&!dockPolicyOpaque&&(dockPolicyKnown||dockPolicy.assist||dockPolicy.manual);
+    if(pending.writeTree&&!dtp_valid(&pending.tree,pending.policy)){saveFailed=1;saveAt=GetTickCount64()+2000;return;}
     pending.settings = opt;
     pending.settings.peak = hold;
     pending.settings.pinned = pin;
@@ -211,11 +218,12 @@ static void saveSettings(void) {
     if (!writer) {
         dirty = saveFailed = !storeProfile(NULL);
         if (!saveFailed && pending.writeGradients) gradientRecordKnown = 1;
+        if (!saveFailed && pending.writePolicy) dockPolicyKnown = 1;
         saveAt = GetTickCount64() + 2000;
     }
 }
 static void loadSettings(void) {
-    dropLegacyDock();dockOpaque=dockPersist=0;
+    dropLegacyDock();dockOpaque=dockPersist=dockPolicyOpaque=dockPolicyKnown=0;
     gradientClearAll();
     gradientOpaque = gradientRecordKnown = 0;
     opt = defaults;
@@ -1212,7 +1220,31 @@ void meter_draw(const double *db, size_t n, int fresh) {
         centeredText(px(20), px(54), mono, inspect ? WHITE : active ? GREEN : DIM, s, TA_LEFT);
     }
     if(pressed==2&&dragGesture){
+        // Mark the actual outer threshold only during a dock gesture. The
+        // same root/pane band functions decide the target in dt_pick_drop.
+        // Leave corners clear: their nearest-edge choice is normalized.
+        DTRect a=dockGeom.area;
+        int ex=dt_root_band(dt_w(a),dockScale()),ey=dt_root_band(dt_h(a),dockScale());
+        if(dockGeom.fit!=DT_REFLOW&&dt_w(a)>2*ex&&dt_h(a)>2*ey){
+            int k=max(1,px(1));
+            if(ex>0){
+                box(a.l+ex-1,a.t+ey,k,dt_h(a)-2*ey,dragPlanValid&&dragZone==DT_ROOT_LEFT?GREEN:DIM);
+                box(a.r-ex,a.t+ey,k,dt_h(a)-2*ey,dragPlanValid&&dragZone==DT_ROOT_RIGHT?GREEN:DIM);
+            }
+            if(ey>0){
+                box(a.l+ex,a.t+ey-1,dt_w(a)-2*ex,k,dragPlanValid&&dragZone==DT_ROOT_TOP?GREEN:DIM);
+                box(a.l+ex,a.b-ey,dt_w(a)-2*ex,k,dragPlanValid&&dragZone==DT_ROOT_BOTTOM?GREEN:DIM);
+            }
+        }
         if(dragPlanValid){
+            if(dragZone>=DT_ZONE_LEFT&&dragZone<=DT_ZONE_BOTTOM&&dragIntent.target>=0){
+                DTRect r=dockGeom.pane[dragIntent.target];
+                int x=dt_pane_band(dt_w(r),dockScale()),y=dt_pane_band(dt_h(r),dockScale()),k=max(1,px(1));
+                if(x>0&&dt_h(r)>2*y&&(dragZone==DT_ZONE_LEFT||dragZone==DT_ZONE_RIGHT))
+                    box(dragZone==DT_ZONE_LEFT?r.l+x-1:r.r-x,r.t+y,k,dt_h(r)-2*y,GREEN);
+                if(y>0&&dt_w(r)>2*x&&(dragZone==DT_ZONE_TOP||dragZone==DT_ZONE_BOTTOM))
+                    box(r.l+x,dragZone==DT_ZONE_TOP?r.t+y-1:r.b-y,dt_w(r)-2*x,k,GREEN);
+            }
             // Show the exact outcome for every affected pane, not just a target cell.
             for(int i=0;i<dragPlan.geom.count;i++){
                 int id=dragPlan.geom.order[i];

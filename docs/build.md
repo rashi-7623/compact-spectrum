@@ -8,6 +8,8 @@ See the [Windows development checkpoint](windows-development.md) for current UI 
 
 Use PowerShell with Blood and its LLVM tools installed in `%LOCALAPPDATA%\Programs\Blood`. The alpha was built with Blood 0.0.25.
 
+The Windows x64 build recreates its native library. If GNU-target Clang emits a stack-probe reference, the build links only the matching compiler-rt `chkstk.S.obj` from that Clang installation, preserving Windows guard-page checks. It validates the symbol, target and object architecture; a missing or mismatched runtime fails the build. The embedded runtime is Apache-2.0 with LLVM Exceptions. The Windows archive README carries the attribution.
+
 ```powershell
 .\build.ps1 -Test -TestUI
 .\Compact.exe

@@ -127,21 +127,21 @@ static void gesturePopupIsolation(void) {
     fixture(2,0,1);
     POINT q={650,250};
     click(WM_LBUTTONDOWN,p);click(WM_MOUSEMOVE,q);
-    DTVPlan plan=dragPlan;
+    DTPPlan plan=dragPlan;
     ck("Fixture has a valid dock plan",pressed==2&&dragPlanValid);
     heldContextKeys(q);
     ck("Context chord leaves the original active dock plan intact",!popupCount&&pressed==2&&dragPlanValid&&
-       localCapture==window&&dtv_equal(&plan.next,&dragPlan.next)&&!modalDepth);
+       localCapture==window&&dtv_equal(&plan.tree.next,&dragPlan.tree.next)&&!modalDepth);
     click(WM_LBUTTONUP,q);arrange(900,400);
-    ck("Dock completion commits exactly once and never opens popup",!popupCount&&dtv_equal(&plan.next,&dockTree)&&!pressed&&!localCapture);
+    ck("Dock completion commits exactly once and never opens popup",!popupCount&&dtv_equal(&plan.tree.next,&dockTree)&&!pressed&&!localCapture);
     fixture(2,0,1);
     POINT divider={dockGeom.divider[0].at,220},target={divider.x+70,220};
     click(WM_LBUTTONDOWN,divider);click(WM_MOUSEMOVE,target);plan=dragPlan;
     heldContextKeys(target);
     ck("Context chord cannot nest a popup during divider resizing",
-       !popupCount&&pressed==3&&dragPlanValid&&localCapture==window&&dtv_equal(&plan.next,&dragPlan.next));
+       !popupCount&&pressed==3&&dragPlanValid&&localCapture==window&&dtv_equal(&plan.tree.next,&dragPlan.tree.next));
     click(WM_LBUTTONUP,target);arrange(900,400);
-    ck("Divider release commits its own plan only",!popupCount&&dtv_equal(&plan.next,&dockTree)&&!localCapture&&!pressed);
+    ck("Divider release commits its own plan only",!popupCount&&dtv_equal(&plan.tree.next,&dockTree)&&!localCapture&&!pressed);
     // Other explicit cancellation/boundary events leave no pending popup.
     for(int reason=0;reason<5;reason++){
         fixture(2,0,1);before=dockTree;
@@ -349,4 +349,3 @@ int main(void){
     printf("%d hidden menu/picker checks, %d failures\n",checks,bad);
     return bad!=0;
 }
-

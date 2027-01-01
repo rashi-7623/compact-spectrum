@@ -101,6 +101,171 @@ static inline int dtv_select(const DTVState *s,unsigned wanted,DTVState *out){
     if(!dtv_validate(&q,wanted,NULL))return DT_BAD;
     *out=q;return DT_OK;
 }
+/* C2R first-home selection. Keep the old topology and every old ratio;
+ * only wrap a canonical subtree in one additional split. A seam candidate
+ * wraps its adjoining child rather than rewriting the old seam ratio,
+ * so hiding the new leaf reconstructs the original projection exactly.
+ * Candidate search is event-only (not layout/tick), capacity <= 15 nodes. */
+typedef struct {
+    uint64_t missing,preferred,motion;
+    int fit;
+} DTVPlacementScore;
+static inline int dtv_insert_home(const DTTree *t,int target,int id,int axis,int before,
+                                  uint32_t fraction,DTTree *out){
+    unsigned known;
+    if(!t||!out||target<0||target>=t->count||id<0||id>=DT_METERS||
+       !dt_validate(t,0,&known)||(known&(1u<<id))||
+       (axis!=DT_X&&axis!=DT_Y)||!fraction||fraction>=DT_RATIO)return DT_BAD;
+    DTSparse sp;dt_sparse(t,&sp);
+    int leaf=dt_sp_alloc(&sp,dt_leaf(id));if(leaf<0)return DT_BAD;
+    int branch=dt_sp_alloc(&sp,dt_branch(axis,before?leaf:target,before?target:leaf,
+                                         before?fraction:DT_RATIO-fraction));
+    if(branch<0)return DT_BAD;
+    dt_replace(&sp,target,branch);
+    return dt_pack(&sp,known|(1u<<id),out);
+}
+
+/* Logical preferred *plot*, not hard min or permanent extra restriction.
+ * Wide/history displays prefer a useful horizontal run; level meters and
+ * phase visualization retain their compact shape. These are UX starting
+ * points; they don't alter dt_normal_limit or explicit resize behavior. */
+static const DTLimit dtv_preferred[DT_METERS]={
+    {384,120,0},{384,96,0},{384,160,0},{192,96,0},
+    {80,128,0},{320,120,0},{192,96,0},{384,96,0}
+};
+static inline int dtv_target_size(int id,int axis,DTRect a,int scale,unsigned active){
+    int pref=axis?dt_px(dtv_preferred[id].h,scale):dt_px(dtv_preferred[id].w,scale);
+    int avail=axis?dt_h(a):dt_w(a);
+    /* For uncapped graphs, on a large canvas aim for a meaningful share
+     * as well as the preferred floor. Wave/trace can live in a shorter row. */
+    if(!dt_normal_limit[id].maxw&&!axis){
+        int flex=0;
+        for(int i=0;i<DT_METERS;i++)if((active&(1u<<i))&&!dt_normal_limit[i].maxw)flex++;
+        pref=dt_max(pref,avail/dt_max(2,flex));
+    }
+    if(!axis&&dt_normal_limit[id].maxw)pref=dt_min(pref,dt_maxw(id,scale));
+    return dt_min(pref,avail);
+}
+static inline uint64_t dtv_deficit(int have,int want){
+    if(have>=want||want<=0)return 0;
+    return ((uint64_t)(want-have)*10000u+(unsigned)want/2)/(unsigned)want;
+}
+static inline uint64_t dtv_shift(int before,int after,int span){
+    int64_t diff=(int64_t)before-after;if(diff<0)diff=-diff;
+    return (uint64_t)diff*10000u/(unsigned)dt_max(1,span);
+}
+/* Lexicographic: no avoidable normal plot deficit -> best fit -> useful
+ * size for new leaf and other panes -> minimum movement of old panes.
+ * Immutable old canonical ratios are a hard invariant, not a soft score.
+ * Physical pixels are normalized by scale/extent for cross-axis weights. */
+static inline DTVPlacementScore dtv_score_placement(const DTLayout *old,const DTLayout *g,int id){
+    DTVPlacementScore score={0};score.fit=g->fit;
+    unsigned active=g->mask;
+    for(int k=0;k<DT_METERS;k++)if(active&(1u<<k)){
+        DTRect v=g->plot[k];int scale=g->scale1000;
+        int w=dt_w(v),h=dt_h(v);
+        score.missing+=dtv_deficit(w,dt_px(dt_normal_limit[k].w,scale))+
+                       dtv_deficit(h,dt_px(dt_normal_limit[k].h,scale));
+        int pw=k==id?dtv_target_size(k,0,g->area,scale,active):dt_px(dtv_preferred[k].w,scale);
+        int ph=k==id?dtv_target_size(k,1,g->area,scale,active):dt_px(dtv_preferred[k].h,scale);
+        score.preferred+=(k==id?2u:1u)*(dtv_deficit(w,pw)+dtv_deficit(h,ph));
+        if(old&&(old->mask&(1u<<k))){
+            DTRect a=old->pane[k],b=g->pane[k];
+            uint64_t weight=dt_normal_limit[k].maxw?2u:1u;
+            score.motion+=weight*(dtv_shift(a.l,b.l,dt_w(g->area))+dtv_shift(a.r,b.r,dt_w(g->area))+
+                                  dtv_shift(a.t,b.t,dt_h(g->area))+dtv_shift(a.b,b.b,dt_h(g->area)));
+        }
+    }
+    return score;
+}
+static inline int dtv_score_better(DTVPlacementScore a,DTVPlacementScore b){
+    if(a.missing!=b.missing)return a.missing<b.missing;
+    if(a.fit!=b.fit)return a.fit<b.fit;
+    if(a.preferred!=b.preferred)return a.preferred<b.preferred;
+    return a.motion<b.motion;
+}
+static inline int dtv_fraction_add(uint32_t options[10],int n,uint32_t f){
+    if(!f||f>=DT_RATIO)return n;
+    for(int i=0;i<n;i++)if(options[i]==f)return n;
+    options[n++]=f;return n;
+}
+static inline uint32_t dtv_size_fraction(int want,int span){
+    if(span<2)return DT_RATIO/2;
+    return dt_ratio(dt_clamp(want,1,span-1),span);
+}
+static inline int dtv_choose_home(const DTVState *s,int id,DTRect area,int scale,DTVState *out){
+    unsigned known;
+    /* An atomic replacement can have zero pre-insertion active leaves.
+     * Canonical remains valid; zero is allowed only locally here. */
+    if(!s||!out||id<0||id>=DT_METERS||!dt_validate(&s->canonical,0,&known)||
+       (s->active&~known)||(known&(1u<<id))||!dt_valid_rect(area)||scale<100||scale>8000)return DT_BAD;
+    DTVProjection old;DTLayout previous;
+    int targets[DT_NODES+1],targetCount=0;
+    DTRect targetBounds[DT_NODES+1];
+    targets[targetCount]=s->canonical.root;targetBounds[targetCount++]=area;
+    const DTLayout *prior=NULL;
+    if(s->active){
+        int rc=dtv_layout(s,area,scale,&old,&previous);
+        if(rc!=DT_OK)return rc;
+        prior=&previous;
+        /* Every projected node: root edges, visible leaf edges, branch edges
+         * and both sides of visible seams. Reflow has no node rectangles,
+         * but all same topology candidates are still evaluated on actual area. */
+        for(int i=0;i<old.visible.count;i++){
+            int c=old.to_canonical[i];
+            if(c==s->canonical.root)continue;
+            targets[targetCount]=c;
+            targetBounds[targetCount++]=previous.fit==DT_REFLOW?area:previous.node[i];
+        }
+    }
+    DTVState best={0};DTVPlacementScore bestScore={0};int got=0;
+    unsigned active=s->active|(1u<<id);
+    for(int j=0;j<targetCount;j++)for(int dir=0;dir<4;dir++){
+        /* Stable final tie break: canonical root, projection preorder,
+         * right/bottom/left/top, then deterministic ratio enumeration. */
+        int axis=(dir&1)?DT_Y:DT_X,before=dir>=2;
+        int span=axis==DT_X?dt_w(targetBounds[j]):dt_h(targetBounds[j]);
+        uint32_t f[10];int n=0;
+        n=dtv_fraction_add(f,n,dtv_size_fraction(dtv_target_size(id,axis==DT_Y,area,scale,active),span));
+        n=dtv_fraction_add(f,n,dtv_size_fraction(dt_px(axis==DT_Y?dtv_preferred[id].h:dtv_preferred[id].w,scale),span));
+        n=dtv_fraction_add(f,n,DT_RATIO/2);
+        n=dtv_fraction_add(f,n,DT_RATIO/3);
+        n=dtv_fraction_add(f,n,DT_RATIO/4);
+        n=dtv_fraction_add(f,n,DT_RATIO/5);
+        n=dtv_fraction_add(f,n,2*DT_RATIO/3);
+        n=dtv_fraction_add(f,n,dtv_size_fraction(dt_px(axis==DT_Y?dt_normal_limit[id].h:dt_normal_limit[id].w,scale),span));
+        for(int k=0;k<n;k++){
+            DTVState q=*s;
+            int rc=dtv_insert_home(&s->canonical,targets[j],id,axis,before,f[k],&q.canonical);
+            if(rc!=DT_OK)continue;
+            q.active=(uint8_t)active;
+            DTVProjection p;DTLayout g;
+            rc=dtv_layout(&q,area,scale,&p,&g);if(rc!=DT_OK)continue;
+            DTVPlacementScore score=dtv_score_placement(prior,&g,id);
+            if(!got||dtv_score_better(score,bestScore)){best=q;bestScore=score;got=1;}
+        }
+    }
+    if(!got)return DT_NO_SPACE;
+    *out=best;return DT_OK;
+}
+static inline int dtv_select_at(const DTVState *s,unsigned wanted,DTRect area,int scale,DTVState *out){
+    unsigned known;
+    if(!out||wanted>255||!dtv_validate(s,0,&known)||!dt_valid_rect(area)||scale<100||scale>8000)return DT_BAD;
+    if(!wanted)return DT_LAST;
+    if(wanted==s->active)return DT_NOOP;
+    if(!(wanted&~known))return dtv_select(s,wanted,out);
+    DTVState q=*s;
+    q.active=(uint8_t)(wanted&known);
+    for(int id=0;id<DT_METERS;id++)if((wanted&~known)&(1u<<id)){
+        DTVState next;
+        int rc=dtv_choose_home(&q,id,area,scale,&next);
+        if(rc!=DT_OK)return rc;
+        q=next;known|=1u<<id;
+    }
+    if(!dtv_validate(&q,wanted,NULL))return DT_BAD;
+    *out=q;return DT_OK;
+}
+
 static inline int dtv_make_plan(const DTVState *base,const DTVState *next,
                                 DTRect area,int scale,DTVPlan *out){
     if(!out||!dtv_validate(base,0,NULL)||!dtv_validate(next,0,NULL))return DT_BAD;
@@ -111,7 +276,7 @@ static inline int dtv_make_plan(const DTVState *base,const DTVState *next,
 static inline int dtv_preview_select(const DTVState *s,unsigned wanted,DTRect area,
                                      int scale,DTVPlan *out){
     if(!out)return DT_BAD;
-    DTVState next;int rc=dtv_select(s,wanted,&next);if(rc!=DT_OK)return rc;
+    DTVState next;int rc=dtv_select_at(s,wanted,area,scale,&next);if(rc!=DT_OK)return rc;
     return dtv_make_plan(s,&next,area,scale,out);
 }
 static inline int dtv_preview_toggle(const DTVState *s,int id,DTRect area,int scale,DTVPlan *out){

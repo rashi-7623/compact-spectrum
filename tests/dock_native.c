@@ -61,9 +61,9 @@ static int findZone(int zone,int *id,POINT *from,POINT *to){
         int who=meterList[i];POINT start=body(who);if(start.x<0)continue;
         for(int y=2;y<a.b;y+=3)for(int x=2;x<a.r;x+=3){
             if(abs(x-start.x)<px(6)&&abs(y-start.y)<px(6))continue;
-            DTDrop d;DTVPlan plan;
+            DTDrop d;DTPPlan plan;
             if(dt_pick_drop(&dockGeom,who,x,y,&d)==DT_OK&&d.zone==zone&&
-               dtv_preview_drop(&dockTree,d,a,dockScale(),&plan)==DT_OK){
+               dtp_preview_drop(&dockTree,dockPolicy,d,a,dockScale(),&plan)==DT_OK){
                 *id=who;*from=start;*to=(POINT){x,y};return 1;
             }
         }
@@ -81,7 +81,7 @@ static void gestures(void){
         animationMode=1;
         msg(WM_LBUTTONDOWN,from);msg(WM_MOUSEMOVE,to);
         ck("Preview is exact and source is immutable",dragPlanValid&&dragZone==z&&dtv_equal(&before,&dockTree));
-        DTVState expected=dragPlan.next;
+        DTVState expected=dragPlan.tree.next;
         DTLayout expectedGeom=dragPlan.geom;
         msg(WM_LBUTTONUP,to);arrange(1000,400);
         ck("Mouse release commits exact preview once",dtv_equal(&dockTree,&expected)&&!dragGesture&&!pressed&&dirty&&
@@ -216,12 +216,12 @@ static void customStress(void){
             int w=(int)round(1000*f),h=(int)round(500*f);
             fixture(seed%3,8,w,h,f);
             for(int i=0;i<20;i++){
-                DTVPlan p;int source=rr()%8,target=rr()%8,zone=rr()%9;
-                if(dtv_preview_drop(&dockTree,(DTDrop){source,target,zone,-1,0},dockArea(),dockScale(),&p)==DT_OK){
+                DTPPlan p;int source=rr()%8,target=rr()%8,zone=rr()%9;
+                if(dtp_preview_drop(&dockTree,dockPolicy,(DTDrop){source,target,zone,-1,0},dockArea(),dockScale(),&p)==DT_OK){
                     dockAccept(&p,source);arrange(w,h);
                 }
             }
-            DTVState original=dockTree;DTLayout large=dockGeom;dirty=0;
+            DTVState original=dockTree;DTPPolicy originalPolicy=dockPolicy;DTLayout large=dockGeom;dirty=0;
             for(int width=265;width<=600;width+=335){
                 int sw=(int)round(width*f),sh=(int)round(104*f);
                 SetWindowPos(window,NULL,0,0,sw,sh,SWP_NOZORDER|SWP_NOMOVE|SWP_NOACTIVATE);
@@ -255,13 +255,13 @@ static void customStress(void){
                         if(findZone(DT_ZONE_CENTER,&id,&from,&to)){
                             msg(WM_LBUTTONDOWN,from);msg(WM_MOUSEMOVE,to);
                             ck("Compact body drag obtains the same canonical swap preview",dragPlanValid&&dtv_equal(&original,&dockTree));
-                            DTVState next=dragPlan.next;
+                            DTVState next=dragPlan.tree.next;
                             proc(window,WM_KEYDOWN,VK_ESCAPE,0);msg(WM_LBUTTONUP,to);
                             ck("Compact cancel restores original tree",dtv_equal(&original,&dockTree)&&!dirty);
                             msg(WM_LBUTTONDOWN,from);msg(WM_MOUSEMOVE,to);msg(WM_LBUTTONUP,to);
                             arrange(sw,sh);
                             ck("Compact committed swap exact and all routes recover",dtv_equal(&next,&dockTree)&&actualRoutes());
-                            dockTree=original;publishDockOrder();dockGeomValid=0;dockMotionID=-1;dirty=0;arrange(sw,sh);
+                            dockTree=original;dockPolicy=originalPolicy;publishDockOrder();dockGeomValid=0;dockMotionID=-1;dirty=0;arrange(sw,sh);
                             compactEdits++;
                         }
                     }
@@ -285,9 +285,101 @@ static void customStress(void){
     printf("Custom stress %d states: compact chrome %d, safe entrances %d, safe grips %d\n",total,collapsed,entrances,grips);
     ck("Compact cases retain actual pointer entry and movement grip",collapsed>0&&entrances==collapsed&&grips==collapsed&&compactEdits>0);
 }
+// Reproduce the independent wide-screen known-home history without
+// taking physical input. Test the real native message routing and geometry.
+static void wideHome(int known,int left){
+    fixture(ACROSS,2,1747,795,1);
+    opt.zoom=80;fonts();
+    DTRect a=dockArea(),rr[DT_METERS]={0};DTTree tree,next;
+    rr[LEVELS]=(DTRect){0,0,left,795};rr[SPECTRUM]=(DTRect){left,0,1747,795};
+    int ok=dt_from_legacy_rects(rr,(1u<<LEVELS)|(1u<<SPECTRUM),a,DT_ROW,0,&tree)==DT_OK;
+    if(known)ok&=dtv_insert_home(&tree,dt_find(&tree,LEVELS),WAVEFORM,DT_X,1,750000,&next)==DT_OK;
+    ck("Wide reproducible legacy/canonical fixture",ok);
+    dockTree=(DTVState){known?next:tree,(1u<<LEVELS)|(1u<<SPECTRUM)};
+    dockPolicy=(DTPPolicy){0};dockPolicyOpaque=dockPolicyKnown=0;
+    publishDockOrder();dockGeomValid=0;arrange(1747,795);
+}
+static void nativeResizeTo(int node,int x){
+    const DTDivider *d=dt_divider(&dockGeom,node);if(!d)return;
+    POINT from={d->at,(d->hit.t+d->hit.b)/2},to={x,from.y};
+    msg(WM_LBUTTONDOWN,from);msg(WM_MOUSEMOVE,to);msg(WM_LBUTTONUP,to);
+    arrange(dockArea().r,dockArea().b);
+}
+static void widePlacement(void){
+    wideHome(1,100);
+    nativeResizeTo(dockGeom.divider[0].node,75);
+    ck("Visible RMS narrowing to75 does not mark hidden Waveform manual",dt_w(dockGeom.plot[LEVELS])==75&&
+       !(dockPolicy.manual&(1u<<WAVEFORM)));
+    DTVState original=dockTree;DTLayout before=dockGeom;
+    DTVState baseline=original;baseline.active|=1u<<WAVEFORM;
+    DTVProjection q;DTLayout raw;
+    ck("Old unassisted known-home reproduces tiny waveform and RMS",
+        dtv_layout(&baseline,dockArea(),dockScale(),&q,&raw)==DT_OK&&
+        dt_w(raw.plot[WAVEFORM])==77&&dt_w(raw.plot[LEVELS])==19);
+    printf("Known home raw: W=%d RMS=%d S=%d\n",dt_w(raw.plot[WAVEFORM]),dt_w(raw.plot[LEVELS]),dt_w(raw.plot[SPECTRUM]));
+    flipMeter(WAVEFORM);arrange(1747,795);
+    DTLayout shown=dockGeom;DTPPolicy shownPolicy=dockPolicy;
+    printf("Known home native assisted: W=%d RMS=%d S=%d physical px\n",
+        dt_w(shown.plot[WAVEFORM]),dt_w(shown.plot[LEVELS]),dt_w(shown.plot[SPECTRUM]));
+    ck("Actual visibility action gets useful wide view, original ratios and capped RMS retained",
+        dt_equal(&original.canonical,&dockTree.canonical)&&shown.fit==DT_NORMAL&&
+        dt_w(shown.plot[WAVEFORM])>=418&&dt_w(shown.plot[LEVELS])==75&&
+        dt_w(shown.plot[SPECTRUM])>=418&&shownPolicy.assist==(1u<<WAVEFORM)&&goodGeom()&&actualRoutes());
+    flipMeter(WAVEFORM);arrange(1747,795);
+    ck("OFF restores exact prior effective geometry, raw canonical and zero assist",
+        dtv_equal(&original,&dockTree)&&!dockPolicy.assist&&!memcmp(before.pane,dockGeom.pane,sizeof before.pane));
+    flipMeter(WAVEFORM);arrange(1747,795);
+    ck("Known reON exactly reproduces native effective geometry and policy",
+        dtp_same(shownPolicy,dockPolicy)&&!memcmp(shown.pane,dockGeom.pane,sizeof shown.pane));
+    DTVState full=dockTree;
+    SetWindowPos(window,NULL,0,0,265,104,SWP_NOZORDER|SWP_NOMOVE|SWP_NOACTIVATE);arrange(265,104);
+    ck("Small assisted view does not consume canonical or assist state",goodGeom()&&
+       dtv_equal(&full,&dockTree)&&dtp_same(shownPolicy,dockPolicy)&&actualRoutes());
+    SetWindowPos(window,NULL,0,0,1747,795,SWP_NOZORDER|SWP_NOMOVE|SWP_NOACTIVATE);arrange(1747,795);
+    ck("Re-expand restores actual wide view",!memcmp(shown.pane,dockGeom.pane,sizeof shown.pane));
+    POINT from=body(WAVEFORM);
+    for(int y=6;y<=20;y+=14){
+        POINT to={900,y};DTDrop intent;DTPPlan predicted;
+        ck("Root top band includes y6 and y20 with the selected effective view",
+           dt_pick_drop(&dockGeom,WAVEFORM,to.x,to.y,&intent)==DT_OK&&intent.zone==DT_ROOT_TOP&&
+           dtp_preview_drop(&dockTree,dockPolicy,intent,dockArea(),dockScale(),&predicted)==DT_OK);
+        dirty=0;msg(WM_LBUTTONDOWN,from);msg(WM_MOUSEMOVE,to);
+        ck("Native preview uses exact wider root lane and effective forecast",dragPlanValid&&dragZone==DT_ROOT_TOP&&
+           !memcmp(predicted.geom.pane,dragPlan.geom.pane,sizeof predicted.geom.pane));
+        proc(window,WM_KEYDOWN,VK_ESCAPE,0);msg(WM_LBUTTONUP,to);arrange(1747,795);
+        ck("Esc cancels root candidate and original assisted view",!dirty&&dtv_equal(&full,&dockTree)&&
+           dtp_same(shownPolicy,dockPolicy)&&!memcmp(shown.pane,dockGeom.pane,sizeof shown.pane));
+    }
+    DTDrop d;ck("At y30 root top is deliberately not selected",dt_pick_drop(&dockGeom,WAVEFORM,900,30,&d)==DT_OK&&d.zone!=DT_ROOT_TOP);
+    nativeResizeTo(dockGeom.divider[0].node,96);
+    DTLayout manual=dockGeom;DTPPolicy protected=dockPolicy;
+    printf("Manual narrow: W=%d RMS=%d S=%d physical px\n",dt_w(manual.plot[WAVEFORM]),dt_w(manual.plot[LEVELS]),dt_w(manual.plot[SPECTRUM]));
+    ck("Native divider explicitly narrows Waveform to77 and protects it",
+       dt_w(manual.plot[WAVEFORM])==77&&(protected.manual&(1u<<WAVEFORM))&&!(protected.assist&(1u<<WAVEFORM)));
+    flipMeter(WAVEFORM);arrange(1747,795);flipMeter(WAVEFORM);arrange(1747,795);
+    ck("Manual 77px OFF/ON is exact and protected",dtp_same(protected,dockPolicy)&&
+       !memcmp(manual.pane,dockGeom.pane,sizeof manual.pane));
+    flipMeter(VU);arrange(1747,795);flipMeter(VU);arrange(1747,795);
+    ck("Another meter OFF/ON retains authored narrow Waveform",dockPolicy.manual&(1u<<WAVEFORM)&&
+       !memcmp(manual.pane,dockGeom.pane,sizeof manual.pane));
+    nativeResizeTo(dockGeom.divider[0].node,650);
+    ck("Explicit wider resize clears manual protection",dt_w(dockGeom.plot[WAVEFORM])>=418&&
+       !(dockPolicy.manual&(1u<<WAVEFORM)));
+    wideHome(0,75);before=dockGeom;DTVProjection p;
+    dtv_project(&dockTree,&p);
+    flipMeter(WAVEFORM);arrange(1747,795);
+    printf("Unregistered native placement: W=%dx%d RMS=%d S=%d\n",dt_w(dockGeom.plot[WAVEFORM]),dt_h(dockGeom.plot[WAVEFORM]),
+        dt_w(dockGeom.plot[LEVELS]),dt_w(dockGeom.plot[SPECTRUM]));
+    ck("Unregistered Waveform chooses useful native home without losing RMS",goodGeom()&&
+       dt_w(dockGeom.plot[WAVEFORM])>=418&&dt_h(dockGeom.plot[WAVEFORM])>=dt_px(dt_normal_limit[WAVEFORM].h,dockScale())&&
+       dt_w(dockGeom.plot[LEVELS])==75);
+    flipMeter(WAVEFORM);arrange(1747,795);DTVProjection r;dtv_project(&dockTree,&r);
+    ck("Unregistered addition OFF restores exact visible split and geometry",dt_equal(&p.visible,&r.visible)&&
+       !memcmp(before.pane,dockGeom.pane,sizeof before.pane));
+}
 int main(void){
     QueryPerformanceFrequency(&frequency);
-    gestures();dividerGesture();matrix();cappedReadout();customStress();
+    gestures();dividerGesture();matrix();cappedReadout();customStress();widePlacement();
     if(window)DestroyWindow(window);window=NULL;
     printf("%d native dock checks, %d failures\n",checks,bad);return bad!=0;
 }

@@ -5,10 +5,11 @@
 #include <windows.h>
 #include <stdint.h>
 #include <stdio.h>
-static volatile LONG failTree,failGradient,failMove,failFlush;
+static volatile LONG failTree,failGradient,failPolicy,failMove,failFlush;
 static BOOL WINAPI testWrite(LPCWSTR s,LPCWSTR k,LPVOID p,UINT n,LPCWSTR f){
     if((!wcscmp(k,L"tree2")||!wcscmp(s,L"PresetTrees2"))&&InterlockedExchange(&failTree,0))return FALSE;
     if((!wcscmp(k,L"gradient1")||!wcscmp(s,L"PresetGradients1"))&&InterlockedExchange(&failGradient,0))return FALSE;
+    if((!wcscmp(k,L"dockPolicy1")||!wcscmp(s,L"PresetDockPolicy1"))&&InterlockedExchange(&failPolicy,0))return FALSE;
     return WritePrivateProfileStructW(s,k,p,n,f);
 }
 static BOOL WINAPI testMove(LPCWSTR a,LPCWSTR b,DWORD f){
@@ -77,8 +78,8 @@ static void fixture(int i){
     fonts();SetWindowPos(window,NULL,0,0,1000,300,SWP_NOZORDER|SWP_NOMOVE|SWP_NOACTIVATE);
     arrange(1000,300);
     flipMeter((i%6)+2);arrange(1000,300);
-    DTVPlan p;int source=meterList[meterCount-1];
-    if(dtv_preview_drop(&dockTree,(DTDrop){source,SPECTRUM,DT_ZONE_BOTTOM,-1,350000},dockArea(),dockScale(),&p)==DT_OK)
+    DTPPlan p;int source=meterList[meterCount-1];
+    if(dtp_preview_drop(&dockTree,dockPolicy,(DTDrop){source,SPECTRUM,DT_ZONE_BOTTOM,-1,350000},dockArea(),dockScale(),&p)==DT_OK)
         dockAccept(&p,source);
     flipMeter(WAVEFORM);arrange(1000,300); // Save a known but inactive leaf.
     gradientClearAll();
@@ -179,8 +180,179 @@ static void readPhase(void){
            !memcmp(geometry.pane,dockGeom.pane,sizeof geometry.pane));
     }
 }
+// Optional view policy must publish with the same DTR2 and CSG1 snapshot,
+// never retroactively pair an unsupported/stale raw record with a new tree.
+typedef struct {
+    Sample sample;
+    uint8_t policy[DTP_WIRE_BYTES];
+    DTRect panes[DT_METERS];
+} PolicySample;
+static PolicySample policyExpected[13];
+static void policyFixture(int seed,int assisted){
+    fixture(seed);
+    opt.width=1747;opt.height=795;opt.zoom=80;dpi=1;fonts();
+    SetWindowPos(window,NULL,0,0,1747,795,SWP_NOZORDER|SWP_NOMOVE|SWP_NOACTIVATE);
+    DTRect a=dockArea(),rr[DT_METERS]={0};DTTree tree,next;
+    int first=assisted?LEVELS:WAVEFORM,left=assisted?100:600;
+    rr[first]=(DTRect){0,0,left,795};rr[SPECTRUM]=(DTRect){left,0,1747,795};
+    if(dt_from_legacy_rects(rr,(1u<<first)|(1u<<SPECTRUM),a,DT_ROW,0,&tree)!=DT_OK){ck("fixture",0);return;}
+    if(assisted&&dtv_insert_home(&tree,dt_find(&tree,LEVELS),WAVEFORM,DT_X,1,750000,&next)!=DT_OK){ck("fixture",0);return;}
+    dockTree=(DTVState){assisted?next:tree,(1u<<first)|(1u<<SPECTRUM)};
+    dockPolicy=(DTPPolicy){0};dockOpaque=dockPolicyOpaque=0;dockPersist=1;
+    publishDockOrder();dockGeomValid=0;arrange(1747,795);
+    DTPPlan p;
+    if(dtp_preview_resize(&dockTree,dockPolicy,dockGeom.divider[0].node,assisted?75+seed%12:77+seed%12,
+                          a,dockScale(),&p)!=DT_OK||!dockAccept(&p,-1)){ck("fixture resize",0);return;}
+    arrange(1747,795);
+    if(!assisted){flipMeter(WAVEFORM);arrange(1747,795);}
+    flipMeter(WAVEFORM);arrange(1747,795);
+    ck("Fixture actual assist/manual derived policy is explicit",assisted?(dockPolicy.assist&(1u<<WAVEFORM))!=0:
+       (dockPolicy.manual&(1u<<WAVEFORM))!=0);
+}
+static void policySnapshot(PolicySample *s){
+    snapshot(&s->sample);
+    ck("Encode exact paired policy",dtp_encode(&dockTree,dockPolicy,s->policy)==DT_OK);
+    memcpy(s->panes,dockGeom.pane,sizeof s->panes);
+}
+static int policyBytes(LPCWSTR section,LPCWSTR key,const uint8_t *want){
+    uint8_t wire[DTP_WIRE_BYTES];
+    return GetPrivateProfileStructW(section,key,wire,sizeof wire,ini)&&!memcmp(wire,want,sizeof wire);
+}
+static int policySlots(int count){
+    for(int i=0;i<count;i++){
+        uint8_t t[DT_WIRE_BYTES],g[CSG_WIRE_BYTES];
+        if(!GetPrivateProfileStructW(L"PresetTrees2",slots[i],t,sizeof t,ini)||
+           !GetPrivateProfileStructW(L"PresetGradients1",slots[i],g,sizeof g,ini)||
+           memcmp(t,policyExpected[i].sample.tree,sizeof t)||memcmp(g,policyExpected[i].sample.grad,sizeof g)||
+           !policyBytes(L"PresetDockPolicy1",slots[i],policyExpected[i].policy))return 0;
+    }
+    return 1;
+}
+static int policyMatches(const PolicySample *s){
+    uint8_t t[DT_WIRE_BYTES],p[DTP_WIRE_BYTES];
+    return dtv_encode(&dockTree,t)==DT_OK&&dtp_encode(&dockTree,dockPolicy,p)==DT_OK&&
+        !memcmp(t,s->sample.tree,sizeof t)&&!memcmp(p,s->policy,sizeof p)&&
+        !memcmp(dockGeom.pane,s->panes,sizeof s->panes);
+}
+static void policyWrite(void){
+    ck("Fresh local fixture",GetFileAttributesW(ini)==INVALID_FILE_ATTRIBUTES);
+    policyFixture(0,1);save();policySnapshot(&policyExpected[12]);
+    ck("Normal atomic DTP1 DTR2 CSG1 publication",!saveFailed&&!dirty&&dockPolicyKnown&&
+       policyBytes(L"Compact",L"dockPolicy1",policyExpected[12].policy)&&
+       treeWire(L"Compact",L"tree2",&dockTree)&&gradWire(L"Compact",L"gradient1"));
+    ck("Seed unrelated key",WritePrivateProfileStringW(L"Foreign",L"keep",L"unchanged",ini));
+    uint64_t before=hashFile();policyFixture(1,0);
+    failPolicy=1;save();ck("Normal DTP1 partial write rolls back all old records",dirty&&saveFailed&&hashFile()==before);
+    failTree=1;save();ck("Normal DTR2 partial write rolls back all old records",dirty&&saveFailed&&hashFile()==before);
+    failGradient=1;save();ck("Normal CSG1 partial write rolls back all old records",dirty&&saveFailed&&hashFile()==before);
+    failFlush=1;save();ck("Normal flush rolls back all old records",dirty&&saveFailed&&hashFile()==before);
+    failMove=1;save();ck("Normal replace rolls back all old records",dirty&&saveFailed&&hashFile()==before);
+    save();policySnapshot(&policyExpected[12]);
+    ck("Retry publishes latest complete DTP1/DTR2/CSG1",!dirty&&!saveFailed&&foreign()&&
+       policyBytes(L"Compact",L"dockPolicy1",policyExpected[12].policy)&&
+       treeWire(L"Compact",L"tree2",&dockTree)&&gradWire(L"Compact",L"gradient1"));
+    for(int i=0;i<12;i++){
+        policyFixture(i,i%2);slot=i;preset(1);policySnapshot(&policyExpected[i]);
+        ck("Each physical slot has independent exact DTP1/DTR2/CSG1",policySlots(i+1)&&foreign());
+    }
+    before=hashFile();policyFixture(17,1);slot=5;
+    failPolicy=1;preset(1);ck("Preset DTP1 write failure retains all old slots/records",hashFile()==before&&policySlots(12));
+    failTree=1;preset(1);ck("Preset DTR2 write failure retains all old slots/records",hashFile()==before&&policySlots(12));
+    failGradient=1;preset(1);ck("Preset CSG1 write failure retains all old slots/records",hashFile()==before&&policySlots(12));
+    failFlush=1;preset(1);ck("Preset flush failure retains all old slots/records",hashFile()==before&&policySlots(12));
+    failMove=1;preset(1);ck("Preset replace failure retains all old slots/records",hashFile()==before&&policySlots(12));
+    policyFixture(5,1);preset(1);ck("Preset retry restores exact slot",policySlots(12));
+    // Restore the known normal original before exercising isolated downlevel
+    // or future-version input. These writes belong only to the test fixture.
+    policyFixture(7,1);save();policySnapshot(&policyExpected[12]);
+    uint8_t badWire[DTP_WIRE_BYTES];memcpy(badWire,policyExpected[12].policy,sizeof badWire);badWire[3]='9';
+    WritePrivateProfileStructW(L"Compact",L"dockPolicy1",badWire,sizeof badWire,ini);loadSettings();arrange(1747,795);
+    ck("Future normal DTP version is opaque with unassisted fallback",dockPolicyOpaque&&!dockPolicyKnown&&
+       !dockPolicy.assist&&!dockPolicy.manual&&dt_w(dockGeom.plot[WAVEFORM])<418);
+    opt.zoom=81;save();ck("Unrelated save preserves exact future DTP raw record",!saveFailed&&policyBytes(L"Compact",L"dockPolicy1",badWire));
+    flipMeter(WAVEFORM);arrange(1747,795);flipMeter(WAVEFORM);arrange(1747,795);save();
+    ck("Basic edits preserve opaque policy and never create unpersistable assistance",!saveFailed&&dockPolicyOpaque&&
+       !dockPolicy.assist&&!dockPolicy.manual&&policyBytes(L"Compact",L"dockPolicy1",badWire));
+    before=hashFile();slot=5;preset(0);
+    ck("Nonzero policy preset cannot overwrite opaque normal policy",hashFile()==before&&dockPolicyOpaque&&!dockPolicy.assist&&!dockPolicy.manual);
+    for(int kind=0;kind<3;kind++){
+        memcpy(badWire,kind==1?policyExpected[1].policy:policyExpected[12].policy,sizeof badWire);
+        if(kind==0)badWire[139]^=1;
+        size_t size=kind==2?sizeof badWire-1:sizeof badWire;
+        WritePrivateProfileStructW(L"Compact",L"dockPolicy1",badWire,(UINT)size,ini);loadSettings();save();
+        uint8_t got[DTP_WIRE_BYTES]={0};
+        ck("Corrupt CRC, wrong exact binding or short policy is kept byte-for-byte",dockPolicyOpaque&&
+            !dockPolicy.assist&&!dockPolicy.manual&&!saveFailed&&
+            GetPrivateProfileStructW(L"Compact",L"dockPolicy1",got,(UINT)size,ini)&&!memcmp(got,badWire,size));
+    }
+    WritePrivateProfileStringW(L"Compact",L"dockPolicy1",L"~",ini);loadSettings();save();
+    WCHAR sentinel[8];GetPrivateProfileStringW(L"Compact",L"dockPolicy1",L"",sentinel,8,ini);
+    ck("Literal sentinel is opaque, not absent",dockPolicyOpaque&&!wcscmp(sentinel,L"~"));
+    WritePrivateProfileStringW(L"Compact",L"dockPolicy1",NULL,ini);loadSettings();
+    before=hashFile();arrange(1747,795);saveSettings();finishSave(1);
+    ck("Legacy missing optional record stays absent without an explicit change",!dockPolicyKnown&&!dockPolicyOpaque&&
+       !dockPolicy.assist&&!dockPolicy.manual&&hashFile()==before);
+    opt.zoom=80;fonts();save();
+    DTPPolicy fallback={0};
+    ck("Unrelated ordinary save of legacy DTR2 does not manufacture DTP1",
+       readDockPolicy(ini,L"Compact",L"tree2",L"Compact",L"dockPolicy1",&dockTree,&fallback)==0);
+    // Opaque slot can be recalled with legacy view, but not overwritten.
+    memcpy(badWire,policyExpected[9].policy,sizeof badWire);badWire[3]='9';
+    WritePrivateProfileStructW(L"PresetDockPolicy1",slots[9],badWire,sizeof badWire,ini);
+    slot=9;before=hashFile();preset(0);
+    ck("Opaque slot loads basic view and does not rewrite saved record",hashFile()==before&&
+       !dockPolicy.assist&&!dockPolicy.manual&&policyBytes(L"PresetDockPolicy1",slots[9],badWire));
+    preset(1);ck("Opaque slot replacement refused",hashFile()==before);
+    WritePrivateProfileStructW(L"PresetDockPolicy1",slots[9],policyExpected[9].policy,DTP_WIRE_BYTES,ini);
+    ck("All twelve exact paired slot records remain",policySlots(12));
+    policyFixture(7,1);save();policySnapshot(&policyExpected[12]);
+    FILE *f=fopen("policy-expected.bin","wb");ck("Save paired independent-process oracle",f&&fwrite(policyExpected,sizeof policyExpected,1,f)==1);
+    if(f)fclose(f);
+}
+static void policyRead(void){
+    FILE *f=fopen("policy-expected.bin","rb");ck("Read separate process paired oracle",f&&fread(policyExpected,sizeof policyExpected,1,f)==1);
+    if(f)fclose(f);
+    SetWindowPos(window,NULL,0,0,1747,795,SWP_NOZORDER|SWP_NOMOVE|SWP_NOACTIVATE);fonts();arrange(1747,795);
+    ck("Normal fresh process exact DTP1 DTR2 geometry and CSG1",dockPolicyKnown&&!dockPolicyOpaque&&
+        policyMatches(&policyExpected[12])&&gradWire(L"Compact",L"gradient1")&&foreign()&&policySlots(12));
+    for(int i=0;i<12;i++){
+        slot=i;preset(0);
+        // A physical monitor may limit restored dimensions. Recreate the
+        // same diagnostic area before measuring the exact stored view.
+        SetWindowPos(window,NULL,0,0,1747,795,SWP_NOZORDER|SWP_NOMOVE|SWP_NOACTIVATE);arrange(1747,795);
+        ck("Fresh process slot restores exact bound policy, canonical and actual geometry",policyMatches(&policyExpected[i])&&
+            gradWire(L"PresetGradients1",slots[i])&&policySlots(12));
+        flipMeter(WAVEFORM);arrange(1747,795);flipMeter(WAVEFORM);arrange(1747,795);
+        ck("Re-enable saved assisted/manual Waveform reproduces exact effective view",policyMatches(&policyExpected[i]));
+    }
+}
+static void policyHiddenWrite(void){
+    ck("Fresh local hidden-manual fixture",GetFileAttributesW(ini)==INVALID_FILE_ATTRIBUTES);
+    policyFixture(0,0);PolicySample visible,hidden;policySnapshot(&visible);
+    flipMeter(WAVEFORM);arrange(1747,795);save();policySnapshot(&hidden);
+    ck("Manual protected hidden Waveform saved before exit",!dirty&&!saveFailed&&dockPolicyKnown&&
+       !(dockTree.active&(1u<<WAVEFORM))&&(dockPolicy.manual&(1u<<WAVEFORM))&&
+       policyBytes(L"Compact",L"dockPolicy1",hidden.policy));
+    FILE *f=fopen("hidden-policy-expected.bin","wb");
+    ck("Save hidden/visible return oracle",f&&fwrite(&hidden,sizeof hidden,1,f)==1&&fwrite(&visible,sizeof visible,1,f)==1);
+    if(f)fclose(f);
+}
+static void policyHiddenRead(void){
+    PolicySample hidden={0},visible={0};
+    FILE *f=fopen("hidden-policy-expected.bin","rb");
+    int ok=f&&fread(&hidden,sizeof hidden,1,f)==1&&fread(&visible,sizeof visible,1,f)==1;if(f)fclose(f);
+    SetWindowPos(window,NULL,0,0,1747,795,SWP_NOZORDER|SWP_NOMOVE|SWP_NOACTIVATE);fonts();arrange(1747,795);
+    ck("Fresh process manual bit survives while Waveform is still hidden",ok&&dockPolicyKnown&&policyMatches(&hidden));
+    flipMeter(WAVEFORM);arrange(1747,795);
+    ck("First ON after hidden restart restores exact manual77 geometry",dt_w(dockGeom.plot[WAVEFORM])==77&&policyMatches(&visible));
+    flipMeter(VU);arrange(1747,795);flipMeter(VU);arrange(1747,795);
+    ck("Other meter does not remove visible manual bit after restart",dt_w(dockGeom.plot[WAVEFORM])==77&&
+       dockPolicy.manual&(1u<<WAVEFORM));
+}
 int main(int argc,char **argv){
     if(argc!=2||!init())return 3;
-    if(!strcmp(argv[1],"write"))writePhase();else if(!strcmp(argv[1],"read"))readPhase();else return 3;
+    if(!strcmp(argv[1],"write"))writePhase();else if(!strcmp(argv[1],"read"))readPhase();
+    else if(!strcmp(argv[1],"policy-write"))policyWrite();else if(!strcmp(argv[1],"policy-read"))policyRead();
+    else if(!strcmp(argv[1],"hidden-write"))policyHiddenWrite();else if(!strcmp(argv[1],"hidden-read"))policyHiddenRead();else return 3;
     printf("%d dock profile checks, %d failures\n",checks,bad);return bad!=0;
 }

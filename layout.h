@@ -69,14 +69,17 @@ static DockLegacy dockLegacy;
 static int dockLegacyValid;
 static DTVProjection dockProjection;
 static DTLayout dockGeom;
+static DTPPolicy dockGeomPolicy;
 static int dockGeomValid,dockChromeCompact,dockChromeLocked;
 static RECT dockReveal,dockGrip;
 static void chooseDockChrome(void);
 static int toolbarAction(int,int,int);
 static int captionAt(POINT,int);
-static DTVPlan dragPlan;
+static DTPPlan dragPlan;
+static DTDrop dragIntent;
 static int dragPlanValid, dragRejected, dragGesture, dragNode, dragID, dragAxis, dragZone;
 static DTVState dragBase;
+static DTPPolicy dragBasePolicy;
 static DTRect dragArea;
 static int dragScale;
 static RECT dockMotionFrom[MODE_COUNT], dockMotionTo[MODE_COUNT];
@@ -119,7 +122,7 @@ static void publishDockOrder(void) {
     rememberDockLegacy();
 }
 static void dropLegacyDock(void) {
-    dockTree=(DTVState){0};
+    dockTree=(DTVState){0};dockPolicy=(DTPPolicy){0};
     dockLegacyValid=dockGeomValid=0;
     dragPlanValid=dragGesture=0;
     dockMotionID=-1;
@@ -135,6 +138,11 @@ static void restoreDockRecord(const WCHAR *section,const WCHAR *key) {
     dockPersist=status==1 && dtv_validate(&saved,mask,NULL);
     if(dockPersist){dockTree=saved;publishDockOrder();}
     else if(status==1) dockOpaque=1; // Valid record, but not the accompanying legacy selection.
+    int normal=!wcscmp(section,L"Compact");
+    int ps=readDockPolicy(ini,section,key,normal?L"Compact":L"PresetDockPolicy1",
+                          normal?L"dockPolicy1":key,dockPersist?&dockTree:NULL,&dockPolicy);
+    dockPolicyOpaque=ps<0;dockPolicyKnown=ps==1;
+    if(ps!=1)dockPolicy=(DTPPolicy){0};
 }
 static int ensureDock(DTRect a) {
     if(dockTree.active&&legacyMatches())return 1;
@@ -156,6 +164,7 @@ static int ensureDock(DTRect a) {
         }
     }
     if(dtv_from_tree(&tree,&dockTree)!=DT_OK)return 0;
+    dockPolicy=(DTPPolicy){0}; // Legacy rebuild is a deliberate new tree.
     publishDockOrder();
     dockGeomValid=0;
     return 1;
@@ -166,7 +175,7 @@ static int dockSnapshot(DTVState *out) {
 }
 static void applyDockGeometry(const DTLayout *g) {
     int geometryChanged=!dockGeomValid||memcmp(&dockGeom,g,sizeof *g);
-    dockGeom=*g;dockGeomValid=1;
+    dockGeom=*g;dockGeomPolicy=dockPolicy;dockGeomValid=1;
     memset(panes,0,sizeof panes);
     for(int i=0;i<g->count;i++)panes[i]=rectFromDT(g->pane[g->order[i]]);
     dividerCount=g->divcount;
@@ -177,7 +186,8 @@ static void applyDockGeometry(const DTLayout *g) {
     if(geometryChanged)chooseDockChrome();
 }
 static int currentGesture(DTRect a) {
-    return dragGesture&&dragScale==dockScale()&&dt_same_rect(a,dragArea)&&dtv_equal(&dockTree,&dragBase);
+    return dragGesture&&dragScale==dockScale()&&dt_same_rect(a,dragArea)&&dtv_equal(&dockTree,&dragBase)&&
+           dtp_same(dockPolicy,dragBasePolicy);
 }
 static void arrange(int w,int h) {
     DTRect a={0,0,w,h};
@@ -189,14 +199,14 @@ static void arrange(int w,int h) {
         applyDockGeometry(&dragPlan.geom);return;
     }
     if(dockGeomValid&&dt_same_rect(dockGeom.area,a)&&dockGeom.scale1000==dockScale()
-       &&dockGeom.mask==dockTree.active&&!dragGesture){if(dockChromeLocked!=locked)chooseDockChrome();return;}
+       &&dockGeom.mask==dockTree.active&&dtp_same(dockGeomPolicy,dockPolicy)&&!dragGesture){if(dockChromeLocked!=locked)chooseDockChrome();return;}
     DTLayout g;
-    if(dtv_layout(&dockTree,a,dockScale(),&dockProjection,&g)==DT_OK)applyDockGeometry(&g);
+    if(dtp_layout(&dockTree,dockPolicy,a,dockScale(),&dockProjection,&g)==DT_OK)applyDockGeometry(&g);
     else dividerCount=0;
 }
 static void dockBeginEdit(void) {
     DTRect a=dockArea();arrange(a.r,a.b);
-    dragBase=dockTree;dragArea=a;dragScale=dockScale();
+    dragBase=dockTree;dragBasePolicy=dockPolicy;dragArea=a;dragScale=dockScale();
     dragGesture=dockGeomValid&&!dockOpaque;dragPlanValid=dragRejected=0;
     dragID=dragNode=-1;dockMotionID=-1;
 }
@@ -205,12 +215,19 @@ static void dockCancelEdit(void) {
     dragID=dragNode=-1;dockGeomValid=0;
     repaint=1;
 }
-static int dockAccept(const DTVPlan *p,int movingID) {
+// If an optional future/corrupt view policy is preserved, retain basic
+// canonical editing but do not create an unpersistable assist in its place.
+static int dockPlanResult(DTPPlan *p,int status){
+    if(status!=DT_OK||!dockPolicyOpaque)return status;
+    DTPPolicy zero={0};
+    return dtp_make_plan(&p->tree,zero,zero,p);
+}
+static int dockAccept(const DTPPlan *p,int movingID) {
     DTRect a=dockArea();
     if(dockOpaque||!ensureDock(a))return 0;
     DTLayout before=dockGeom;
     int hadGeometry=dockGeomValid;
-    if(dtv_commit_at(&dockTree,p,a,dockScale())!=DT_OK)return 0;
+    if(dtp_commit_at(&dockTree,&dockPolicy,p,a,dockScale())!=DT_OK)return 0;
     dockPersist=1;publishDockOrder();dockGeomValid=0;
     dockMotionID=-1;
     dockMotionMask=0;
@@ -230,14 +247,14 @@ static int dockAccept(const DTVPlan *p,int movingID) {
 static void flipMeter(int id) {
     DTRect a=dockArea();
     if(dockOpaque||!ensureDock(a))return;
-    DTVPlan p;
-    if(dtv_preview_toggle(&dockTree,id,a,dockScale(),&p)==DT_OK)dockAccept(&p,-1);
+    DTPPlan p;
+    if(dockPlanResult(&p,dtp_preview_toggle(&dockTree,dockPolicy,id,a,dockScale(),&p))==DT_OK)dockAccept(&p,-1);
 }
 static void equalize(void) {
     DTRect a=dockArea();
     if(dockOpaque||!ensureDock(a))return;
-    DTVPlan p;
-    if(dtv_preview_equalize(&dockTree,a,dockScale(),&p)==DT_OK)dockAccept(&p,-1);
+    DTPPlan p;
+    if(dockPlanResult(&p,dtp_preview_equalize(&dockTree,dockPolicy,a,dockScale(),&p))==DT_OK)dockAccept(&p,-1);
 }
 static void setDockShape(int shape) {
     if(dockOpaque)return;
@@ -250,9 +267,9 @@ static void setDockShape(int shape) {
 static void dockReplacePrimary(int id) {
     DTRect a=dockArea();
     if(dockOpaque||!ensureDock(a)||id==(int)mode)return;
-    DTVPlan p;
+    DTPPlan p;
     if(dockTree.active&(1u<<id)){
-        if(dtv_preview_drop(&dockTree,(DTDrop){mode,id,DT_ZONE_CENTER,-1,0},a,dockScale(),&p)==DT_OK)dockAccept(&p,id);
+        if(dockPlanResult(&p,dtp_preview_drop(&dockTree,dockPolicy,(DTDrop){mode,id,DT_ZONE_CENTER,-1,0},a,dockScale(),&p))==DT_OK)dockAccept(&p,id);
     } else {
         unsigned mask=(dockTree.active&~(1u<<mode))|(1u<<id);
         DTVState next;
@@ -264,15 +281,20 @@ static void dockReplacePrimary(int id) {
         next.canonical.node[old].meter=(uint8_t)id;
         if(other>=0)next.canonical.node[other].meter=(uint8_t)mode;
         next.active=(uint8_t)mask;
-        if(dtv_make_plan(&dockTree,&next,a,dockScale(),&p)==DT_OK)dockAccept(&p,id);
+        DTVPlan raw;DTPPolicy policy=dockPolicy;unsigned replaced=(1u<<mode)|(1u<<id),known;
+        if(!dtv_validate(&next,0,&known))return;
+        policy.assist&=(uint8_t)(next.active&~replaced);
+        policy.manual&=(uint8_t)(known&~replaced);
+        if(dtv_make_plan(&dockTree,&next,a,dockScale(),&raw)==DT_OK&&
+           dockPlanResult(&p,dtp_make_plan(&raw,dockPolicy,policy,&p))==DT_OK)dockAccept(&p,id);
     }
 }
 static inline void swapPanes(int a,int b) {
     DTRect area=dockArea();
     if(!ensureDock(area)||a<0||b<0||a>=meterCount||b>=meterCount)return;
-    DTVPlan p;
+    DTPPlan p;
     int id=meterList[a];
-    if(dtv_preview_drop(&dockTree,(DTDrop){id,meterList[b],DT_ZONE_CENTER,-1,0},area,dockScale(),&p)==DT_OK)
+    if(dockPlanResult(&p,dtp_preview_drop(&dockTree,dockPolicy,(DTDrop){id,meterList[b],DT_ZONE_CENTER,-1,0},area,dockScale(),&p))==DT_OK)
         dockAccept(&p,id);
 }
 static void previewDock(POINT q) {
@@ -280,11 +302,11 @@ static void previewDock(POINT q) {
     DTRect area=dockArea();
     if(!currentGesture(area)||dragID<0)return;
     DTVProjection p;DTLayout g;DTDrop d;
-    if(dtv_layout(&dragBase,dragArea,dragScale,&p,&g)!=DT_OK)return;
+    if(dtp_layout(&dragBase,dragBasePolicy,dragArea,dragScale,&p,&g)!=DT_OK)return;
     int status=dt_pick_drop(&g,dragID,q.x,q.y,&d);
     if(status==DT_NOOP){dragRejected=0;return;}
-    if(status==DT_OK&&dtv_preview_drop(&dragBase,d,dragArea,dragScale,&dragPlan)==DT_OK){
-        dragPlanValid=1;dragRejected=0;dragZone=d.zone;
+    if(status==DT_OK&&dockPlanResult(&dragPlan,dtp_preview_drop(&dragBase,dragBasePolicy,d,dragArea,dragScale,&dragPlan))==DT_OK){
+        dragPlanValid=1;dragRejected=0;dragZone=d.zone;dragIntent=d;
     }
 }
 static RECT nativePlotRect(int idx,int width) {
@@ -419,8 +441,8 @@ static void moveDivider(POINT p) {
     if(dragGesture&&!currentGesture(a))return;
     int node=dragGesture?dragNode:dockGeom.divider[dragSplit].node;
     int axis=dragGesture?dragAxis:dividers[dragSplit].axis;
-    DTVPlan plan;
-    int status=dtv_preview_resize(&dockTree,node,axis?p.y:p.x,a,dockScale(),&plan);
+    DTPPlan plan;
+    int status=dockPlanResult(&plan,dtp_preview_resize(&dockTree,dockPolicy,node,axis?p.y:p.x,a,dockScale(),&plan));
     if(dragGesture){
         dragPlanValid=status==DT_OK;dragRejected=status!=DT_OK&&status!=DT_NOOP;
         if(dragPlanValid)dragPlan=plan;

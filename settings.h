@@ -395,6 +395,7 @@ static const char *panelHint(void) {
                                      "Point to a control for help."};
     if (editing >= 0) return "Enter applies; Esc or scrolling cancels the edit.";
     if(dockOpaque&&(tab==METERS||tab==LAYOUT))return "Stored layout is unsupported; layout edits are disabled.";
+    if(dockPolicyOpaque&&(tab==METERS||tab==LAYOUT))return "Stored view policy kept. Basic layout editing is available.";
     if (i < 0 || i >= rowCount()) {
         if (tab == METERS) {
             static char status[100];

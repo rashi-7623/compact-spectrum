@@ -542,11 +542,13 @@ static inline int dt_edge(DTRect r,int x,int y,int ex,int ey){
     }
     return best<0?DT_ZONE_CENTER:DT_ZONE_LEFT+best;
 }
+static inline int dt_root_band(int span,int scale){return dt_min(dt_px(28,scale),span/10);}
+static inline int dt_pane_band(int span,int scale){return dt_min(dt_px(18,scale),span/4);}
 static inline int dt_pick_drop(const DTLayout *g,int source,int x,int y,DTDrop *out){
     if(!out||source<0||source>=DT_METERS||!dt_inside(g->area,x,y))return DT_BAD;
     if(g->fit==DT_REFLOW)return DT_NO_SPACE;
-    DTRect a=g->area;int px=dt_px(12,g->scale1000);
-    int root=dt_edge(a,x,y,dt_min(px,dt_w(a)/12),dt_min(px,dt_h(a)/12));
+    DTRect a=g->area;
+    int root=dt_edge(a,x,y,dt_root_band(dt_w(a),g->scale1000),dt_root_band(dt_h(a),g->scale1000));
     DTDrop d={source,-1,DT_ZONE_CENTER,-1,0};
     if(root!=DT_ZONE_CENTER){d.zone=root+4;*out=d;return DT_OK;}
     int seam=dt_divider_at(g,x,y);
@@ -554,7 +556,7 @@ static inline int dt_pick_drop(const DTLayout *g,int source,int x,int y,DTDrop *
     int target=dt_pane_at(g,x,y);if(target<0)return DT_BAD;
     if(target==source)return DT_NOOP;
     DTRect r=g->pane[target];
-    d.target=target;d.zone=dt_edge(r,x,y,dt_min(px,dt_w(r)/4),dt_min(px,dt_h(r)/4));
+    d.target=target;d.zone=dt_edge(r,x,y,dt_pane_band(dt_w(r),g->scale1000),dt_pane_band(dt_h(r),g->scale1000));
     *out=d;return DT_OK;
 }
 /* Prepare+preview exact candidate from immutable snapshot, refusing a drop
