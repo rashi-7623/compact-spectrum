@@ -2,6 +2,8 @@
 
 ## Checkpoint
 
+Windows distribution follow-up: 0.1.3 Alpha quarantine reported on a second device. Pending detection details, Microsoft review, and verification with a trusted publisher certificate. See [Windows packaging](build.md#windows-x64).
+
 Windows 0.1.3 Alpha includes the fixes below. The release build passed the native UI smoke test and 432 hidden checks. Physical mixed-DPI and high-refresh testing remain open.
 
 Keep the usual canvas minimal, the UI and repository documentation in English, and preserve profile/preset records, meter IDs, calibration, shortcuts, and system playback and volume. Do not infer audible quality, physical control usability, or real-time smoothness from a hidden test. Keep machine paths, recordings, profiles, and detailed local evidence outside Git.

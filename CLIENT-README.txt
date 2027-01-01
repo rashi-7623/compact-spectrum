@@ -4,7 +4,7 @@ Compact Spectrum | Windows x64 | 0.1.3 Alpha
 2. Open Compact.exe. No installer, administrator rights or runtime setup.
 3. Play sound through the default output device.
 
-This build is unsigned. Download only from the official release page.
+Download only from the official release page. Check the digital signature of Compact.exe.
 Compare the ZIP's SHA-256 with SHA256SUMS.txt if you need to verify it.
 
 Hover over the graph or press Tab for quick controls. Press S for settings.
