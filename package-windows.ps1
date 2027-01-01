@@ -7,10 +7,11 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
-if (!$TestOnly) {
+$sign = $PSBoundParameters.ContainsKey("Thumbprint") -or $PSBoundParameters.ContainsKey("TimestampServer")
+if ($sign) {
     if ($Thumbprint -notmatch '^[a-fA-F0-9]{40}$' -or !$TimestampServer -or
         $TimestampServer.Scheme -notin 'http','https') {
-        throw 'Release requires -Thumbprint and -TimestampServer. Use -TestOnly for an unsigned local test.'
+        throw 'Signing requires both -Thumbprint and -TimestampServer.'
     }
     $cert = Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert |
         Where-Object { $_.Thumbprint -eq $Thumbprint -and $_.HasPrivateKey -and $_.Verify() }
@@ -23,7 +24,7 @@ New-Item -ItemType Directory -Force $stage | Out-Null
 & ./build.ps1 -Output "$stage/Compact.exe" -Test
 if ($LASTEXITCODE) { throw 'Build or tests failed' }
 $exe = "$stage/Compact.exe"
-if (!$TestOnly) {
+if ($sign) {
     Set-AuthenticodeSignature -FilePath $exe -Certificate $cert -HashAlgorithm SHA256 -TimestampServer $TimestampServer.AbsoluteUri | Out-Null
     $sig = Get-AuthenticodeSignature $exe
     if ($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate -or $sig.SignerCertificate.Thumbprint -ne $Thumbprint) {
@@ -31,13 +32,31 @@ if (!$TestOnly) {
     }
 }
 Copy-Item LICENSE "$stage/LICENSE.txt" -Force
-Copy-Item CLIENT-README.txt "$stage/README.txt" -Force
+$readme = Get-Content CLIENT-README.txt -Raw
+if (!$sign) {
+    Write-Warning 'Unsigned alpha. Do not distribute a quarantined build.'
+    $readme = "Unsigned alpha. No publisher signature is present." + [Environment]::NewLine + $readme
+}
+Set-Content "$stage/README.txt" $readme -Encoding UTF8 -NoNewline
 $name = "compact-spectrum-$version-alpha-windows-x64.zip"
 $zip = "$stage/$name"
 Compress-Archive -LiteralPath "$stage/Compact.exe", "$stage/LICENSE.txt", "$stage/README.txt" -DestinationPath $zip -Force
 Expand-Archive -LiteralPath $zip -DestinationPath "$stage/check"
 if ((Get-FileHash $exe).Hash -ne (Get-FileHash "$stage/check/Compact.exe").Hash) {
     throw 'Archived executable differs from the verified build.'
+}
+$info = (Get-Item "$stage/check/Compact.exe").VersionInfo
+$expected = @{
+    CompanyName = 'rashi-7623'
+    ProductName = 'Compact Spectrum'
+    FileDescription = 'Compact Spectrum audio visualizer'
+    InternalName = 'Compact'
+    OriginalFilename = 'Compact.exe'
+    FileVersion = $version
+    ProductVersion = $version
+}
+foreach ($field in $expected.Keys) {
+    if ($info.$field -cne $expected[$field]) { throw "Invalid VERSIONINFO field: $field" }
 }
 $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
 "$hash  $name" | Set-Content "$stage/SHA256SUMS.txt" -Encoding ASCII

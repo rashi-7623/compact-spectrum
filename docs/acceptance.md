@@ -63,7 +63,7 @@ Choose review depth by risk. When recommending reasoning effort, use Low for exa
 
 ## Layout
 
-- Use the top grab region to move the window, the pane body to swap meters, and dividers to resize. Preserve a forgiving grab area **and** a usable body in the first row. Check native hit testing before sending button messages.
+- Use the top grab region to move the window, the pane body to dock at edges, insert between panes or swap at the center, and dividers to resize. Preserve a forgiving grab area **and** a usable body in the first row. Check native hit testing before sending button messages.
 - Exercise tiles, row and column with one, three, four and eight meters. Swap a middle meter, move levels away from the trailing edge, resize adjacent panes independently, toggle visibility and reload. Check width/height, order, hit zones and absence of overlap at minimum width and height. Repeat after changing display scale. Pair with **Canvas** and **Placement**.
 
 ## Placement

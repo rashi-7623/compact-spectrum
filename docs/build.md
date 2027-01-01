@@ -6,9 +6,7 @@ The C11 rendering and audio history code is shared. Windows uses Blood for the F
 
 See the [Windows development checkpoint](windows-development.md) for current UI work and acceptance tests.
 
-Use PowerShell with Blood and its LLVM tools installed in `%LOCALAPPDATA%\Programs\Blood`. The alpha was built with Blood 0.0.25.
-
-The Windows x64 build recreates its native library. If GNU-target Clang emits a stack-probe reference, the build links only the matching compiler-rt `chkstk.S.obj` from that Clang installation, preserving Windows guard-page checks. It validates the symbol, target and object architecture; a missing or mismatched runtime fails the build. The embedded runtime is Apache-2.0 with LLVM Exceptions. The Windows archive README carries the attribution.
+Use PowerShell with Blood and its LLVM tools installed in `%LOCALAPPDATA%\Programs\Blood`. Build with the Blood toolchain and LLVM binaries on PATH. The package metadata supplies the Windows version resource.
 
 ```powershell
 .\build.ps1 -Test -TestUI
@@ -19,7 +17,7 @@ The UI smoke test briefly opens an isolated settings window, then runs the hidde
 
 Close the app before rebuilding it in place. For an unsigned local test only, run `.\package-windows.ps1 -TestOnly`. Test archives stay in `native/test-packages`.
 
-For a reviewed Windows release, run `.\package-windows.ps1 -Thumbprint <publisher-certificate-thumbprint> -TimestampServer <provider-URL>` with a trusted code-signing certificate in CurrentUser/My. Use only the printed output directory under `native/dist` for the ZIP and its matching SHA256SUMS.txt. Older packages can remain in the parent directory.
+Run `.\package-windows.ps1` for an unsigned alpha. To sign a reviewed build, run `.\package-windows.ps1 -Thumbprint <publisher-certificate-thumbprint> -TimestampServer <provider-URL>` with a trusted code-signing certificate in CurrentUser/My. Use only the printed output directory under `native/dist` for the ZIP and its matching SHA256SUMS.txt. Older packages can remain in the parent directory.
 
 If Defender quarantines a build, pause distribution. Run `.\tests\windows-detection.ps1` on the affected device to read detection history without restoring files. Investigate the exact artifact and request [Microsoft review](https://www.microsoft.com/en-us/wdsi/filesubmission) before resuming distribution. A valid signature identifies the publisher and does not establish safety.
 

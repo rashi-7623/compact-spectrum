@@ -2,7 +2,7 @@
 
 See the frequencies, stereo image and dynamics of whatever is playing on your desktop. Keep a thin strip above your player or arrange up to eight meters in one window.
 
-**[Download for Windows 10 / 11 · x64 ZIP](https://github.com/rashi-7623/compact-spectrum/releases/download/v0.1.3-alpha/compact-spectrum-0.1.3-alpha-windows-x64.zip)** · [0.1.3 Alpha notes](https://github.com/rashi-7623/compact-spectrum/releases/tag/v0.1.3-alpha) · [SHA-256](https://github.com/rashi-7623/compact-spectrum/releases/download/v0.1.3-alpha/SHA256SUMS.txt) · [Linux 0.1.1](https://github.com/rashi-7623/compact-spectrum/releases/tag/v0.1.1-alpha)
+**[Download for Windows 10 / 11 · x64 ZIP](https://github.com/rashi-7623/compact-spectrum/releases/download/v0.1.4-alpha/compact-spectrum-0.1.4-alpha-windows-x64.zip)** · [0.1.4 Alpha notes](https://github.com/rashi-7623/compact-spectrum/releases/tag/v0.1.4-alpha) · [SHA-256](https://github.com/rashi-7623/compact-spectrum/releases/download/v0.1.4-alpha/SHA256SUMS.txt) · [Linux 0.1.1](https://github.com/rashi-7623/compact-spectrum/releases/tag/v0.1.1-alpha)
 
 ![Spectrum, stereo scope, spectrogram, waveform and stereo levels on Windows](docs/windows.png)
 
@@ -14,13 +14,19 @@ See the frequencies, stereo image and dynamics of whatever is playing on your de
 
 **Try a compact layout.** Save your current setup in one of 12 preset slots, then choose **Presets → Stream**. The left waveform shows the envelope, the center bars show stereo levels and the right trace shows individual sample peaks over a shorter time span.
 
-## What's new in 0.1.3
+## What's new in 0.1.4
 
-- Small windows keep more room for the graphs. Hovering over the controls keeps the level bars at the same scale.
-- Fixed gain holds the oscilloscope steady through loud peaks. The waveform now respects its dB floor at 100% gain.
-- Long trace can show 180 ms at 192 kHz. Freeze holds the stereo scope still while audio continues.
-- Palette previews reflect the meter colors. Level sensitivity and timing have separate controls.
-- Settings and presets are saved together. Video backgrounds crop padding from supported decoders.
+**Build your own layout.** Left-click a graph to show or hide meters. Drag a graph toward another pane's edge to split it, between panes to insert it, or over the center to swap. The preview shows where it will land. Drag a divider to resize. Save the result in a preset slot.
+
+**See the bass.** Right-click Waveform and select **Palette → Rainbow**. Bass hits now produce longer stretches of red and deep red, while brighter sounds move toward green and blue. Frost keeps its original direction. Existing explicit palette settings are preserved.
+
+**Make a gradient.** Right-click a meter and choose **Edit gradient**. Adjust 2–16 color stops, move them along the ramp or use **Reverse** inside the editor. The menu previews the actual colors.
+
+**Keep lines visible.** In **Appearance**, adjust background darkness and media opacity independently. Darkness starts at 50%. New oscilloscope and stereo scope setups use adaptive Mono. The unfilled part of RMS & Peak lets the background show through.
+
+**Keep watching while you adjust.** Capture and drawing continue during native menus and window moves. This can use more CPU during interaction. Video backgrounds can still cause uneven frame pacing on some systems.
+
+[Release notes and upgrade details](CHANGELOG.md)
 
 ## Controls
 
@@ -28,7 +34,7 @@ Hover or press **Tab** to reveal the toolbar. Right-click a meter for its main a
 
 | To do this | Use |
 | --- | --- |
-| Move the window / swap meters / resize panes | Drag the top area / graph body / divider |
+| Move the window / dock or swap meters / resize panes | Drag the top area / graph body / divider |
 | Freeze or resume | **Space** |
 | Fit the monitor width / cycle layouts | **F** / **L** |
 | Place the window | Monitor icon → edge, corner or **Free** in the center |
@@ -41,12 +47,15 @@ Hover or press **Tab** to reveal the toolbar. Right-click a meter for its main a
 
 **More movement.** Increase **Sensitivity** in RMS & Peak. At 100% the scale is linear in dB. For quicker timing, right-click the bars and select **Fast response (timing only)**. Open **Advanced** for the measurement windows, rise and decay. A taller pane makes small changes easier to see.
 
-**Color by sound.** Right-click Waveform and choose **Palette → White bass / violet highs**. In **Color by**, **Peak Hz** follows the strongest frequency, which can be a harmonic. **Tone** follows brightness, so cymbals can change the color even over steady bass. Choose **Shared** to follow the global palette.
+**Color by sound.** In **Color by**, **Peak Hz** follows the strongest frequency, which can be a harmonic. **Tone** follows brightness, so cymbals can change the color even over steady bass. Choose **Shared** to follow the global palette.
 
 **Compare levels.** Choose **Fixed** for a stable reference. **Live** adapts the display to recent audio. Neither affects speaker volume.
 
+**Desktop mode.** The classic overlay remains available. Use **Protect icons** to leave space around shortcuts. This mode can leave visible gaps around icons.
+
 ## Troubleshooting
 
+- **Download blocked or quarantined?** Stop and leave the file quarantined. Report the release version and detection name without personal paths. A matching checksum alone does not prove safety.
 - **Flat graphs?** Check that the player uses the default output and press **Space** if the display is frozen.
 - **Settings open instead of a second window?** Compact Spectrum runs one instance. Look for the existing window or tray icon.
 - **Updating?** Quit the running copy before replacing the extracted files. Settings and presets live in `%LOCALAPPDATA%\CompactSpectrum`. Back up that folder before trying an alpha.
