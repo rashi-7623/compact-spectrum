@@ -8,6 +8,8 @@ enum { BLOCKS_PER_SECOND = 200, HISTORY = 1024, LEVEL_BLOCKS = 60 };
 typedef struct {
     double low[2], high[2], sq[2], avg[2], cross, hz, difference;
     unsigned samples;
+    // Transient color-only features; never part of a stored profile.
+    float colorBass, colorDepth;
 } Block;
 typedef struct {
     Block blocks[HISTORY], partial;

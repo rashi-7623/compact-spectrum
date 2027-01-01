@@ -6,7 +6,10 @@ static void resetLongHistory(void) {
     longDirty = 1;
 }
 static void disconnect(void) {
-    if (rate || capture) resetLongHistory();
+    if (rate || capture) {
+        resetLongHistory();
+        suspendBass(&audioHistory);
+    }
     if (client) IAudioClient_Stop(client);
     if (capture) IAudioCaptureClient_Release(capture);
     if (client) IAudioClient_Release(client);
@@ -52,6 +55,7 @@ static void connectOutput(size_t length) {
     id = NULL;
     ok = 1;
     historyReset(&audioHistory, rate);
+    resetBass();
     quietSamples = length;
     resetGraph = 1;
     memset(ring, 0, length * sizeof(double));

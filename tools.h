@@ -66,6 +66,7 @@ static void preset(int save) {
         if (found && modalMessageBox(panel, L"Replace this preset?", L"Compact Spectrum",
                                  MB_YESNO | MB_DEFBUTTON2) != IDYES)
             return;
+        migrateWorkspaceInk(&work);
         p.settings = opt;
         p.settings.peak = hold;
         p.options = options;
@@ -129,6 +130,7 @@ static void preset(int save) {
     if (!GetPrivateProfileStructW(L"PresetWorkspace", slots[slot], &work, sizeof work, ini) ||
         !validWorkspace(work))
         legacyWorkspace();
+    migrateWorkspaceInk(&work);
     changeMode(mode);
     presetHint = "Preset loaded.";
     fonts();

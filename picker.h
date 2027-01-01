@@ -1,8 +1,10 @@
 // Work on a draft. Closing the panel never writes a partially edited palette.
 static int picking;
 static struct {
-    COLORREF colors[3];
+    COLORREF colors[3], originalColors[3];
+    Paint original;
     int meter, index, useMid, drag, typing, selectAll;
+    int reverse, initialReverse, originalMid, fixedEmber;
     double hue, saturation, value;
     char hex[7];
 } picker;
@@ -34,19 +36,25 @@ static void pickerBegin(int meter, int index) {
     picker.drag = 0;
     if (meter != MODE_COUNT) {
         Paint *p = &work.paint[meter];
-        int id = meter == SPECTROGRAM && !style.heatMap && p->palette == SHARED
-                     ? EMBER : p->palette ? p->palette : opt.palette + 1;
+        picker.original = *p;
+        picker.fixedEmber = meter == SPECTROGRAM && !style.heatMap && p->palette == SHARED;
+        picker.reverse = picker.fixedEmber ? 0 : p->reverse;
+        int id = picker.fixedEmber ? EMBER : effectivePalette(*p);
         for (int i = 0; i < 3; i++)
             picker.colors[i] = sampleStop(id, i * .5, p);
         picker.useMid = picker.colors[1] != vivid(.5, picker.colors[0], 0, picker.colors[2], 0);
-        pickerSelect(index);
-        return;
+    } else {
+        picker.original = (Paint){SHARED};
+        picker.fixedEmber = picker.reverse = 0;
+        picker.colors[0] = opt.start;
+        picker.colors[1] = style.mid;
+        picker.colors[2] = opt.end;
+        picker.useMid = style.useMid;
     }
-    picker.colors[0] = opt.start;
-    picker.colors[1] = style.mid;
-    picker.colors[2] = opt.end;
-    picker.useMid = style.useMid;
     pickerSelect(index);
+    memcpy(picker.originalColors, picker.colors, sizeof picker.colors);
+    picker.originalMid = picker.useMid;
+    picker.initialReverse = picker.reverse;
 }
 static void pickerOpen(int index) { pickerBegin(MODE_COUNT, index); }
 
@@ -55,10 +63,21 @@ static void pickerRelease(void) {
     if (GetCapture() == panel) ReleaseCapture();
 }
 
+static int pickerColorsChanged(void) {
+    return picker.useMid != picker.originalMid ||
+           memcmp(picker.colors, picker.originalColors, sizeof picker.colors);
+}
 static Paint pickerPaint(void) {
-    // Preserve the preset's existing reverse bit and three-stop format.
-    Paint draft = {CUSTOM, work.paint[picker.meter].reverse,
-                   {picker.colors[0], picker.colors[1], picker.colors[2]}};
+    // Direction-only edits retain the authored stock palette and all its stops.
+    // The fixed Ember map has no direction of its own; editing it selects Ember.
+    if (!pickerColorsChanged()) {
+        Paint draft = picker.original;
+        if (picker.fixedEmber) draft.palette = EMBER;
+        if (draft.palette == INK) draft.palette = MONO;
+        draft.reverse = picker.reverse;
+        return draft;
+    }
+    Paint draft = {CUSTOM, picker.reverse, {picker.colors[0], picker.colors[1], picker.colors[2]}};
     if (!picker.useMid) draft.stops[1] = vivid(.5, draft.stops[0], 0, draft.stops[2], 0);
     return draft;
 }
@@ -66,7 +85,7 @@ static COLORREF pickerRampColor(double t) {
     if (picker.meter == MODE_COUNT)
         return vivid(rampIndex(t, 0) / 511., picker.colors[0], picker.colors[1], picker.colors[2], picker.useMid);
     Paint draft = pickerPaint();
-    return sampleStop(CUSTOM, rampIndex(t, draft.reverse) / 511., &draft);
+    return sampleStop(effectivePalette(draft), rampIndex(t, draft.reverse) / 511., &draft);
 }
 static COLORREF rampFrame(void) {
     return opt.light ? RGB(142, 149, 160) : RGB(96, 104, 116);
@@ -77,12 +96,13 @@ static void pickerClose(int apply) {
     picking = 0;
     slideDirection = -1;
     entrance = (Motion){0, 1, clockMs(), &entrance};
-    if (apply && picker.meter != MODE_COUNT) {
+    if (apply && picker.meter != MODE_COUNT &&
+        (pickerColorsChanged() || picker.reverse != picker.initialReverse)) {
         work.paint[picker.meter] = pickerPaint();
         if (picker.meter == SPECTROGRAM) style.heatMap = 1;
         resetGraph = 1;
         refresh();
-    } else if (apply) {
+    } else if (apply && picker.meter == MODE_COUNT && pickerColorsChanged()) {
         opt.start = picker.colors[0];
         style.mid = picker.colors[1];
         opt.end = picker.colors[2];
@@ -150,12 +170,14 @@ static void pickerMarker(int x, int y, COLORREF c) {
 }
 
 static void paintPicker(void) {
-    int reversed = picker.meter < MODE_COUNT && work.paint[picker.meter].reverse;
+    int reversed = picker.meter < MODE_COUNT && picker.reverse;
     const char *stops[] = {reversed ? "Start (right)" : "Start", "Mid", reversed ? "End (left)" : "End"};
     COLORREF selected = picker.colors[picker.index];
     COLORREF surfaceColor = opt.light ? RGB(231, 235, 242) : RGB(38, 40, 49);
     box(0, 0, pt(486), pt(505), BG);
     label(pt(20), pt(20), textFont, WHITE, picker.meter == MODE_COUNT ? "Custom palette" : modes[picker.meter], 0);
+    if (picker.meter < MODE_COUNT)
+        segment(190, 14, 124, "Reverse", picker.reverse);
     label(pt(405), pt(20), textFont, DIM, "Midpoint", TA_RIGHT);
     switchControl(7, &picker.useMid, picker.useMid, 29);
     pickerField(54, 18, PALETTE_RAMP);
@@ -190,7 +212,9 @@ static void paintPicker(void) {
     }
     box(pt(18), pt(440), pt(450), 1, surfaceColor);
     label(pt(20), pt(464), textFont, DIM,
-          picker.typing ? "Enter six hex digits" : "Click hex to type or paste", 0);
+          picker.typing ? "Enter six hex digits" :
+          picker.fixedEmber && picker.reverse ? "Apply uses Ember palette" :
+          picker.meter < MODE_COUNT ? "Click hex / R: reverse" : "Click hex to type or paste", 0);
     segment(250, 458, 105, "Cancel", 0);
     segment(363, 458, 108, "Apply", strlen(picker.hex) == 6);
 }
@@ -218,7 +242,10 @@ static void pickerClick(int x, int y) {
     pickerUpdateHex();
     InvalidateRect(panel, NULL, FALSE);
     if (x < 12 || x >= 474) return;
-    if (y >= 12 && y <= 46 && x >= 336) {
+    if (picker.meter < MODE_COUNT && y >= 14 && y <= 44 && x >= 190 && x < 314) {
+        picker.reverse = !picker.reverse;
+        InvalidateRect(panel, NULL, FALSE);
+    } else if (y >= 12 && y <= 46 && x >= 336) {
         picker.useMid = !picker.useMid;
         pickerSelect(picker.useMid ? 1 : picker.index == 1 ? 0 : picker.index);
     } else if (y >= 84 && y < 114 && x >= 18 && x < 468)
@@ -266,7 +293,13 @@ static void pickerKey(int key) {
         pickerSelect(next == 1 && !picker.useMid ? (next + direction) % 3 : next);
         return;
     }
-    if (!picker.typing) return;
+    if (!picker.typing) {
+        if (key == 'R' && picker.meter < MODE_COUNT) {
+            picker.reverse = !picker.reverse;
+            InvalidateRect(panel, NULL, FALSE);
+        }
+        return;
+    }
     if (GetKeyState(VK_CONTROL) < 0) {
         if (key == 'V')
             pickerPaste();

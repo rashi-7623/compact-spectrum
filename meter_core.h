@@ -29,7 +29,7 @@ static const char *paintNames[] = {"Shared", "Signal", "Ice",     "Fire",  "Mono
 static int activePaint = MODE_COUNT;
 static int paletteId(void) {
     int local = activePaint < MODE_COUNT ? work.paint[activePaint].palette : SHARED;
-    return local ? local : opt.palette + 1;
+    return effectivePalette((Paint){local});
 }
 static unsigned mixStops(unsigned a, unsigned b, double f) {
     unsigned out = 0;
@@ -46,7 +46,7 @@ static unsigned sampleStop(int id, double t, const Paint *paint) {
         [FROST] = {0xffffff, 0xf8f3ff, 0xeabaff, 0xc483f5, 0x9564e9, 0x6855db, 0x5140be}};
     if (id == EMBER) return ember(t);
     if (id == MONO) return WHITE;
-    if (id == INK) return rgb8(18, 20, 31);
+    if (id == INK) return WHITE; // Legacy ID resolves to Mono.
     if (id == CUSTOM) {
         if (paint->palette == SHARED) return vivid(t, opt.start, style.mid, opt.end, style.useMid);
         return vivid(t, paint->stops[0], paint->stops[1], paint->stops[2], 1);
@@ -105,5 +105,6 @@ static double bars[1024], peaks[1024], topDb = -120, topHz;
 static int prevCount, displayRate;
 static int bin(double f, size_t n) { return max(1, min((int)n - 1, (int)round(f * 2 * n / displayRate))); }
 #include "dynamics.h"
+#include "bass_emphasis.h"
 #include "views.h"
 #include "spectrum.h"

@@ -642,10 +642,15 @@ static void paletteSamples(void) {
                     colorsOK&=bits[17*140+11+i]==pixelValue(color(i/(double)(count-1)));
                 colorsOK&=bits[10*140+10]==pixelValue(rampFrame())&&activePaint==WAVEFORM;
             }
+            work.paint[WAVEFORM]=(Paint){FROST,reverse};
             HMENU m=createPaintMenu(WAVEFORM);
-            for(int paint=0;paint<PAINT_COUNT;paint++) if(paint!=CUSTOM)
-                menusOK&=menuBitmapMatches(m,10+paint,(Paint){paint,reverse});
-            menusOK&=menuBitmapMatches(m,3,(Paint){RAINBOW});
+            for(int paint=0;paint<INK;paint++) if(paint!=CUSTOM) {
+                Paint expected=selectPaint(WAVEFORM,work.paint[WAVEFORM],paint,0);
+                menusOK&=menuBitmapMatches(m,10+paint,expected);
+            }
+            menusOK&=GetMenuState(m,10+INK,MF_BYCOMMAND)==(UINT)-1;
+            menusOK&=GetMenuState(m,2,MF_BYCOMMAND)==(UINT)-1;
+            menusOK&=menuBitmapMatches(m,3,(Paint){RAINBOW,1});
             menusOK&=menuBitmapMatches(m,4,(Paint){FROST});
             destroyMeterMenu(m);
             expect("Color: actual settings ramp pixels match renderer and neutral borders",colorsOK);
@@ -675,43 +680,89 @@ static void paletteSamples(void) {
     applyMeterMenu(SPECTROGRAM,10+SHARED);
     expect("Color: choosing shared activates actual palette map",
            style.heatMap&&displayedRamp(SPECTROGRAM,0)==color(0));
-    // The fixed map ignores the dormant shared palette's stored orientation.
-    // Reverse keeps its existing action, but must identify the actual next map.
+    // The fixed map ignores a dormant shared orientation. A direction-only
+    // edit retains the displayed palette (fixed map explicitly becomes Ember).
     for(int local=0;local<2;local++)for(int reverse=0;reverse<2;reverse++){
-        int selected=local?FROST:SHARED,paint=local?FROST:ICE;
+        int selected=local?FROST:SHARED, expected=local?FROST:EMBER;
         work.paint[SPECTROGRAM]=(Paint){selected,reverse};style.heatMap=0;activePaint=SPECTROGRAM;
         HMENU menu=createPaintMenu(SPECTROGRAM);
-        char actual[80],expected[80];
-        GetMenuStringA(menu,2,actual,sizeof actual,MF_BYCOMMAND);
-        snprintf(expected,sizeof expected,"%s",local?"Reverse gradient":
-                 reverse?"Switch to shared Ice (forward)":"Switch to shared Ice (reversed)");
-        int checked=!!(GetMenuState(menu,2,MF_BYCOMMAND)&MF_CHECKED);
-        printf("Spectrogram local=%d reverse=%d menu='%s' checked=%d\n",local,reverse,actual,checked);
-        expect("Color: fixed Ember reversal describes next palette/direction; local override retains normal toggle",
-               !strcmp(actual,expected)&&checked==(local&&reverse));
+        expect("Color: orientation and legacy Ink absent from the popup",
+               GetMenuState(menu,2,MF_BYCOMMAND)==(UINT)-1&&
+               GetMenuState(menu,10+INK,MF_BYCOMMAND)==(UINT)-1);
         destroyMeterMenu(menu);
-        int exact=applyMeterMenu(SPECTROGRAM,2)&&style.heatMap&&
-            work.paint[SPECTROGRAM].palette==selected&&work.paint[SPECTROGRAM].reverse==!reverse;
+        Paint prior=work.paint[SPECTROGRAM];
+        expect("Color: stale reverse command rejected without changing selected map",
+               !applyMeterMenu(SPECTROGRAM,2)&&!style.heatMap&&
+               !memcmp(&prior,&work.paint[SPECTROGRAM],sizeof prior));
+        pickerBegin(SPECTROGRAM,0);
+        pickerClose(1);
+        expect("Color: unedited Apply preserves stock palette and fixed-map state",
+               !style.heatMap&&!memcmp(&prior,&work.paint[SPECTROGRAM],sizeof prior));
+        pickerBegin(SPECTROGRAM,0);
+        int desired=local?!reverse:1;
+        pickerKey('R');
+        int exact=picker.reverse==desired;
         for(int i=0;i<512;i++){
             double t=i/511.;
-            COLORREF wanted=sampleStop(paint,rampIndex(t,!reverse)/511.,&work.paint[SPECTROGRAM]);
+            COLORREF wanted=sampleStop(expected,rampIndex(t,desired)/511.,&prior);
+            exact&=pickerRampColor(t)==wanted;
+        }
+        pickerClose(1);
+        exact&=style.heatMap&&work.paint[SPECTROGRAM].palette==expected&&
+            work.paint[SPECTROGRAM].reverse==desired;
+        for(int i=0;i<512;i++){
+            double t=i/511.;
+            COLORREF wanted=sampleStop(expected,rampIndex(t,desired)/511.,&work.paint[SPECTROGRAM]);
             exact&=displayedRamp(SPECTROGRAM,t)==wanted&&color(t)==wanted;
         }
-        expect("Color: reverse switches/keeps the exact selected palette and toggles only its direction",exact);
-        menu=createPaintMenu(SPECTROGRAM);
-        GetMenuStringA(menu,2,actual,sizeof actual,MF_BYCOMMAND);
-        expect("Color: actual palette mode keeps normal Reverse gradient label and orientation check",
-               !strcmp(actual,"Reverse gradient")&&
-               !!(GetMenuState(menu,2,MF_BYCOMMAND)&MF_CHECKED)==!reverse);
-        destroyMeterMenu(menu);
+        expect("Color: editor direction-only retains authored full ramp and exact applied pixels",exact);
     }
-    opt.palette=CUSTOM-1;style.heatMap=0;work.paint[SPECTROGRAM]=(Paint){SHARED,1};
-    HMENU customNext=createPaintMenu(SPECTROGRAM);char next[80];
-    GetMenuStringA(customNext,2,next,sizeof next,MF_BYCOMMAND);
-    expect("Color: fixed Ember switch uses resolved custom shared palette name",
-           !strcmp(next,"Switch to shared Custom (forward)")&&
-           !(GetMenuState(customNext,2,MF_BYCOMMAND)&MF_CHECKED));
-    destroyMeterMenu(customNext);opt.palette=ICE-1;
+    // Default direction is per meter and chosen palette; a legacy/manual
+    // direction is retained when simply selecting the same palette again.
+    int directions=1;
+    for(int meter=0;meter<MODE_COUNT;meter++)for(int paint=0;paint<INK;paint++){
+        work.paint[meter]=(Paint){paint==FROST?ICE:FROST,1};
+        directions&=applyMeterMenu(meter,10+paint);
+        int want=meter==WAVEFORM&&paint!=FROST;
+        directions&=work.paint[meter].palette==paint&&work.paint[meter].reverse==want;
+        work.paint[meter].reverse=!want;
+        directions&=applyMeterMenu(meter,10+paint)&&work.paint[meter].reverse==!want;
+        Paint before=work.paint[meter];
+        directions&=!applyMeterMenu(meter,10+INK)&&!memcmp(&before,&work.paint[meter],sizeof before);
+    }
+    expect("Color: every selectable palette has correct per-meter new direction and preserves same-palette manual direction",directions);
+    int sharedOK=1, gateOK=1;
+    activePaint=WAVEFORM;
+    dynamics.waveInk=BY_FREQUENCY;
+    for(int global=0;global<7;global++){
+        opt.palette=global;
+        work.paint[WAVEFORM]=(Paint){FROST};
+        applyMeterMenu(WAVEFORM,10+SHARED);
+        sharedOK&=work.paint[WAVEFORM].reverse&&effectivePalette(work.paint[WAVEFORM])==global+1;
+        gateOK&=waveBassApplicable()==(global+1==RAINBOW);
+    }
+    for(int paint=1;paint<INK;paint++){
+        work.paint[WAVEFORM]=(Paint){paint,1,{rgb8(20,40,60),rgb8(70,90,110),rgb8(120,140,160)}};
+        for(int ink=0;ink<4;ink++){
+            dynamics.waveInk=ink;
+            int on=paint==RAINBOW&&(ink==BY_FREQUENCY||ink==BY_BRIGHTNESS);
+            gateOK&=waveBassApplicable()==on;
+            if(!on)for(int k=0;k<16;k++)
+                gateOK&=candidateWaveInk(70+k*100,.5,k/15.,.9,.8)==waveInk(70+k*100,.5,k/15.);
+        }
+    }
+    expect("Color: every valid shared palette follows new Waveform direction",sharedOK);
+    expect("Color: Rainbow Peak Hz/Tone enhancement only; other palette/mode colors exactly unchanged",gateOK);
+    dynamics=DEFAULT_DYNAMICS;
+    Workspace legacy=INITIAL_WORKSPACE;
+    for(int i=0;i<MODE_COUNT;i++)legacy.paint[i]=(Paint){INK,i&1,{123,456,789}};
+    Workspace expected=legacy;
+    for(int i=0;i<MODE_COUNT;i++)expected.paint[i].palette=MONO;
+    int migration=validWorkspace(legacy);
+    migrateWorkspaceInk(&legacy);
+    expect("Color: legacy Ink IDs migrate only the palette field (all other bytes unchanged)",
+           migration&&validWorkspace(legacy)&&!memcmp(&legacy,&expected,sizeof legacy));
+    opt.palette=ICE-1;
     // The picker must preview the exact three-stop draft that Apply will keep,
     // including auto midpoint and reversed direction. Cancel never applies it.
     for(int reverse=0;reverse<2;reverse++)for(int mid=0;mid<2;mid++){

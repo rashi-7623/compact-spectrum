@@ -218,7 +218,7 @@ static int emberMap(int meter) {
     return meter == SPECTROGRAM && !style.heatMap && work.paint[SPECTROGRAM].palette == SHARED;
 }
 static void paletteLabel(int id, char *text, size_t n) {
-    int paint = work.paint[id].palette;
+    int paint = work.paint[id].palette == INK ? MONO : work.paint[id].palette;
     const char *reverse = work.paint[id].reverse ? " / Rev" : "";
     if (emberMap(id))
         snprintf(text, n, "Ember map");
@@ -449,7 +449,9 @@ static const char *panelHint(void) {
     if (r.value == &style.waveChannels) return "L / R shows left above the line and right below.";
     if (r.value == &dynamics.averageMs) return "Average recent peaks. Longer windows ignore brief jumps.";
     if (r.value == &dynamics.waveInk)
-        return "Peak Hz: strongest FFT component, not always fundamental. Tone: fast local brightness.";
+        return effectivePalette(work.paint[WAVEFORM]) == RAINBOW
+            ? "Peak Hz: strongest FFT component; Tone: local brightness. Rainbow emphasizes bass in these two modes."
+            : "Peak Hz: strongest FFT component, not always fundamental. Tone: fast local brightness.";
     if (r.value == &style.heatMap)
         return work.paint[SPECTROGRAM].palette ? "Local palette overrides the map. Use shared, then choose Ember if wanted."
                                              : "Ember uses its own ramp. Palette uses the shared colors.";
@@ -651,7 +653,7 @@ static HBITMAP menuRamp(Paint paint) {
         if (bitmap) DeleteObject(bitmap);
         return NULL;
     }
-    int id = paint.palette ? paint.palette : opt.palette + 1;
+    int id = effectivePalette(paint);
     for (int x = 0; x < width; x++) {
         uint32_t c = x < edge || x >= width - edge ? pixelValue(rampFrame())
             : pixelValue(sampleStop(id, rampIndex((x - edge) / (double)(inside - 1), paint.reverse) / 511., &paint));
@@ -686,30 +688,23 @@ static HMENU createPaintMenu(int id) {
     char shared[48];
     snprintf(shared, sizeof shared, "Use shared (%s)", paintNames[opt.palette + 1]);
     for (int i = 0; i < PAINT_COUNT; i++) {
-        if (i == CUSTOM) continue;
+        if (i == CUSTOM || i == INK) continue;
         if (AppendMenuA(menu, MF_STRING | (p->palette == i && !emberMap(id) ? MF_CHECKED : 0),
                         10 + i, i == SHARED ? shared : paintNames[i])) {
-            Paint preview = *p;
-            preview.palette = i;
+            Paint preview = selectPaint(id, *p, i, 0);
             attachMenuRamp(menu, preview);
         }
     }
-    if (emberMap(id)) {
-        char next[80];
-        snprintf(next, sizeof next, "Switch to shared %s (%s)", paintNames[opt.palette + 1],
-                 p->reverse ? "forward" : "reversed");
-        AppendMenuA(menu, MF_STRING, 2, next);
-    } else
-        AppendMenuA(menu, MF_STRING | (p->reverse ? MF_CHECKED : 0), 2, "Reverse gradient");
+    // The editor owns orientation and color changes; never toggle from this menu.
     HMENU custom = CreatePopupMenu();
     AppendMenuA(custom, MF_STRING, 30, p->reverse ? "Start (right)..." : "Start...");
     AppendMenuA(custom, MF_STRING, 31, "Middle...");
     AppendMenuA(custom, MF_STRING, 32, p->reverse ? "End (left)..." : "End...");
-    AppendMenuA(menu, MF_POPUP | (p->palette == CUSTOM ? MF_CHECKED : 0), (UINT_PTR)custom, "Custom colors");
+    AppendMenuA(menu, MF_POPUP | (p->palette == CUSTOM ? MF_CHECKED : 0), (UINT_PTR)custom, "Edit gradient");
     if (p->palette == CUSTOM) attachMenuRamp(menu, *p);
     if (id == WAVEFORM) {
         AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
-        if (AppendMenuA(menu, MF_STRING, 3, "Rainbow by tone")) attachMenuRamp(menu, (Paint){RAINBOW});
+        if (AppendMenuA(menu, MF_STRING, 3, "Rainbow by tone")) attachMenuRamp(menu, (Paint){RAINBOW, 1});
         if (AppendMenuA(menu, MF_STRING, 4, "White bass / violet highs")) attachMenuRamp(menu, (Paint){FROST});
     }
     return menu;
@@ -751,18 +746,17 @@ static void focusSetting(const int *value, int kind) {
     }
 }
 static int applyMeterMenu(int id, int cmd) {
+    if ((unsigned)id >= MODE_COUNT) return 0;
     Paint *p = &work.paint[id];
-    if (cmd >= 10 && cmd < 10 + PAINT_COUNT) p->palette = cmd - 10;
-    else if (cmd == 2) p->reverse = !p->reverse;
+    if (cmd >= 10 && cmd < 10 + INK) *p = selectPaint(id, *p, cmd - 10, 0);
     else if ((cmd == 3 || cmd == 4) && id == WAVEFORM) {
-        p->palette = cmd == 3 ? RAINBOW : FROST;
-        p->reverse = 0;
+        *p = selectPaint(id, *p, cmd == 3 ? RAINBOW : FROST, 1);
         dynamics.waveInk = cmd == 3 ? BY_BRIGHTNESS : BY_FREQUENCY;
     } else if (cmd == 5 && id == LEVELS) fastLevelResponse();
     else if (cmd == 6) equalize();
     else if (cmd == 7) flipMeter(id);
     else return 0;
-    if (id == SPECTROGRAM && (cmd == 2 || cmd >= 10)) style.heatMap = 1;
+    if (id == SPECTROGRAM && cmd >= 10) style.heatMap = 1;
     changed();
     if (panel) InvalidateRect(panel, NULL, FALSE);
     return 1;
@@ -936,8 +930,8 @@ static void panelClick(int x, int y) {
         opt.meters = 1;
         layout = (Arrangement){.shape = ACROSS, .horizontal = {477, 523}};
         work.tail[0] = work.tail[1] = 0;
-        work.paint[WAVEFORM] = (Paint){RAINBOW};
-        work.paint[LONG_TRACE] = (Paint){opt.light ? INK : MONO};
+        work.paint[WAVEFORM] = (Paint){RAINBOW, 1};
+        work.paint[LONG_TRACE] = (Paint){MONO};
         work.traceMs = 150;
         work.traceGain = 100;
         work.traceChannel = 0;

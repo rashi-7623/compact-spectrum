@@ -28,13 +28,15 @@ static void drawWaveform(int l, int t, int w, int h, uint32_t grid) {
         if (!style.waveChannels) base = t + h / 2;
         if (opt.grid && style.waveChannels) plotBox(l, base, w, 1, grid);
         for (int i = 0; i < w; i++) {
-            double a = 0, b = 0, hz = 0, strongest = 0;
+            double a = 0, b = 0, hz = 0, strongest = 0, bass = 0, depth = 0;
             for (int j = i * history / w; j < (i + 1) * history / w || j == i * history / w; j++) {
                 Block q = audioHistory.blocks[(audioHistory.head + HISTORY - history + j) % HISTORY];
                 double loud = fmax(-q.low[c], q.high[c]);
                 if (loud > strongest) {
                     strongest = loud;
                     hz = dynamics.waveInk == BY_BRIGHTNESS ? brightness(&q, audioHistory.rate) : q.hz;
+                    bass = q.colorBass;
+                    depth = q.colorDepth;
                 }
                 a = fmin(a, q.low[c]);
                 b = fmax(b, q.high[c]);
@@ -43,7 +45,7 @@ static void drawWaveform(int l, int t, int w, int h, uint32_t grid) {
             // The old Linear noise gate must not mask valid dB samples
             // above a lower user-selected dB floor.
             if (display.waveLinear ? level < .00001 : (!isfinite(level) || level <= 0.)) continue;
-            uint32_t ink = waveInk(hz, level, i / (double)w);
+            uint32_t ink = candidateWaveInk(hz, level, i / (double)w, bass, depth);
             if (!style.waveChannels) {
                 int height = (int)round(waveExtent(level * gain) * half);
                 if (!height) continue;

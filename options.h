@@ -48,6 +48,26 @@ typedef struct {
                  .traceChannel = 0,                                                                          \
                  .traceFill = 1})
 static Workspace work = INITIAL_WORKSPACE;
+// Keep legacy Ink ID readable but never select it in the new UI.
+static int effectivePalette(Paint p) {
+    int id = p.palette ? p.palette : opt.palette + 1;
+    return id == INK ? MONO : id;
+}
+static int defaultReverse(int meter, Paint p) {
+    return meter == WAVEFORM && effectivePalette(p) != FROST;
+}
+static inline Paint selectPaint(int meter, Paint p, int id, int reset) {
+    if (id == INK) id = MONO;
+    if (p.palette != id || reset) {
+        p.palette = id;
+        p.reverse = defaultReverse(meter, p);
+    }
+    return p;
+}
+static inline void migrateWorkspaceInk(Workspace *v) {
+    for (int i = 0; i < MODE_COUNT; i++)
+        if (v->paint[i].palette == INK) v->paint[i].palette = MONO;
+}
 static int validWorkspace(Workspace v) {
     for (int i = 0; i < MODE_COUNT; i++)
         if ((unsigned)v.paint[i].palette >= PAINT_COUNT || (unsigned)v.paint[i].reverse > 1) return 0;

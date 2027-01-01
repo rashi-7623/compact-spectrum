@@ -28,6 +28,7 @@ static ULONGLONG captureEnd; // The live ring clock; advances even while the dis
 static ULONGLONG checkAt, lastPacket;
 static HWND window;
 static RECT monitorRect;
+#define COMPACT_NATIVE_WAVE_BASS 1
 #include "meter_core.h"
 #include "pacing.h"
 #include "flow_trace.h"
@@ -173,6 +174,7 @@ static void saveSettings(void) {
     pending.dock = dock;
     pending.options = options;
     pending.workspace = work;
+    migrateWorkspaceInk(&pending.workspace);
     pending.arrangement = layout;
     pending.display = display;
     pending.mode = mode;
@@ -247,6 +249,7 @@ static void loadSettings(void) {
         if (dynamics.peakMs == 35) dynamics.peakMs = 10;
         changed();
     }
+    migrateWorkspaceInk(&work);
     hold = opt.peak;
     pin = opt.pinned;
 }
@@ -350,7 +353,10 @@ static void toggle(int i) {
         if (!paused) snapshotLongTrace();
         paused = !paused;
         wasSilent = 0;
-        if (!paused) resetGraph = 1;
+        if (!paused) {
+            suspendBass(&audioHistory);
+            resetGraph = 1;
+        }
     }
     if (i == 4) hold = !hold;
     if (i == QUICK_DESKTOP) setLock(!locked);
@@ -938,6 +944,16 @@ void meter_draw(const double *db, size_t n, int fresh) {
     }
     int scrolling = (mode || meterCount > 1 || opt.meters) && !paused && GetTickCount64() < tail;
     advanceMedia();
+    // Use the one existing transform in normal and modal presentation.
+    // Track only new history blocks; no work on a frozen display.
+    if (!paused) {
+        if (showing(WAVEFORM) && waveBassApplicable()) {
+            if (fresh) stampBass(&audioHistory, db, n, rate);
+            else if (silent) stampBass(&audioHistory, NULL, n, rate);
+        } else if (bassState.marked != audioHistory.total || bassState.rate != audioHistory.rate ||
+                   bassState.referenceValid)
+            suspendBass(&audioHistory);
+    }
     if (!scrolling && !fresh && !moving && !repaint && prevRate == rate) {
         if (!modalFrame) waitFrame(paused && !panelMoving ? 60 : 8);
         return;
